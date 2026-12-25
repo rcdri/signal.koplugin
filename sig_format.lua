@@ -93,6 +93,12 @@ function Format.mediaLabel(m)
     return label
 end
 
+--- Can it be shown as a picture? (Signal's GIFs are usually MP4 videos, which can't.)
+function Format.isPicture(md)
+    return (md.kind == "image" or md.kind == "gif" or md.kind == "sticker")
+        and not (md.mime or ""):find("^video/")
+end
+
 --- One-line summary of a message (chat list, notifications, replies).
 function Format.preview(msg)
     if msg.kind == "deleted" then return _("This message was deleted") end

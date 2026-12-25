@@ -198,6 +198,9 @@ func backupToSignalAttachment(
 	clientUUID uuid.UUID,
 	atts AttachmentMap,
 ) *signalpb.AttachmentPointer {
+	if fp == nil {
+		fp = &backuppb.FilePointer{}
+	}
 	sig := &signalpb.AttachmentPointer{
 		//IncrementalMacChunkSize: fp.IncrementalMacChunkSize,
 		ContentType:    fp.ContentType,

@@ -40,13 +40,24 @@ func (a *App) importHistory(ctx context.Context, cli *signalmeow.Client) {
 		a.bus.Publish(Event{Type: "chats", Reload: true})
 	}
 	meta, err := cli.WaitForTransfer(ctx)
+	for try := 0; err != nil && !errors.Is(err, signalmeow.ErrTransferTimedOut) && try < 10; try++ {
+		// usually a dropped connection, which comes back by itself
+		a.log.Warn().Err(err).Msg("Waiting for history transfer failed; trying again")
+		select {
+		case <-ctx.Done():
+			done(false)
+			return
+		case <-time.After(15 * time.Second):
+		}
+		meta, err = cli.WaitForTransfer(ctx)
+	}
 	if errors.Is(err, signalmeow.ErrTransferTimedOut) {
 		a.log.Info().Msg("No message history was transferred")
 		done(true)
 		return
 	} else if err != nil {
 		a.log.Warn().Err(err).Msg("Waiting for history transfer failed")
-		done(ctx.Err() == nil && !strings.Contains(err.Error(), "connect"))
+		done(false) // try again the next time Signal connects
 		return
 	} else if meta.Error != "" {
 		a.log.Info().Str("reason", meta.Error).Msg("Phone didn't send message history")
@@ -55,7 +66,7 @@ func (a *App) importHistory(ctx context.Context, cli *signalmeow.Client) {
 	}
 	if err = cli.FetchAndProcessTransfer(ctx, meta); err != nil {
 		a.log.Err(err).Msg("Processing history transfer failed")
-		done(true)
+		done(ctx.Err() == nil)
 		return
 	}
 	n := a.importBackupChats(ctx, cli)
@@ -203,6 +214,11 @@ func (a *App) convertBackupItem(chat string, item *backuppb.ChatItem, aciOf func
 			if li := attMap[uuid.UUID(att.ClientUuid)]; li != nil {
 				hashes[i] = li.GetPlaintextHash()
 			}
+		}
+	}
+	if d := dm.GetSticker().GetData(); d != nil && len(d.ClientUuid) == 16 {
+		if li := attMap[uuid.UUID(d.ClientUuid)]; li != nil {
+			hashes[0] = li.GetPlaintextHash()
 		}
 	}
 	m, atts := a.convertDataMessage(chat, author, dm, hashes)

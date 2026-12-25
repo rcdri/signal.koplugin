@@ -95,13 +95,15 @@ function Signal:open()
         self:withHelper(function()
             if Core:isLinked() then
                 self:showChats()
-            else
+            elseif Core:isRemote() then
                 self:link()
+            else
+                NetworkMgr:runWhenOnline(function() self:link() end)
             end
         end)
     end
-    if Core:isRemote() or Core:isLinked() then
-        go()
+    if Core:isRemote() or Core:isLinked() or Core:get("linked_once", false) then
+        go() -- stored chats can be read offline
     else
         -- linking needs the network; KOReader offers to turn Wi-Fi on
         NetworkMgr:runWhenOnline(go)
@@ -121,21 +123,39 @@ function Signal:showChats()
 end
 
 function Signal:link()
+    if Core.link_screen then return end
     local QRLogin = require("sig_qrlogin")
     local screen = QRLogin:new{
+        on_close = function()
+            Core.link_screen = nil
+            self:afterClose()
+        end,
         on_linked = function()
             Core:set("linked_once", true)
             self:showChats()
         end,
     }
+    Core.link_screen = screen
     UIManager:show(screen)
+end
+
+--- Closes every Signal screen, topmost first.
+function Signal:closeScreens()
+    local screens = {}
+    for _, w in ipairs(UIManager._window_stack) do
+        local name = w.widget.name
+        if name == "signal_chat" or name == "signal_chats" or name == "signal_link" then
+            table.insert(screens, 1, w.widget)
+        end
+    end
+    for _, screen in ipairs(screens) do screen:onClose() end
 end
 
 --- When "stay connected" is off, stop the helper once Signal is closed.
 function Signal:afterClose()
     if not Core:wantsBackground() and not Core:isRemote() then
         UIManager:scheduleIn(1, function()
-            if not Core.chat_list then Core:stopHelper() end
+            if not Core.chat_list and not Core.link_screen then Core:stopHelper() end
         end)
     end
 end
@@ -177,10 +197,7 @@ function Signal:offerOpen(path)
             text = T(_("Saved to %1\n\nOpen it now?"), path),
             ok_text = _("Open"),
             ok_callback = function()
-                if Core.chat_list then Core.chat_list:onClose() end
-                for _, w in ipairs(UIManager._window_stack) do
-                    if w.widget.name == "signal_chat" then w.widget:onClose() end
-                end
+                self:closeScreens()
                 local ReaderUI = require("apps/reader/readerui")
                 ReaderUI:showReader(path)
             end,
@@ -348,6 +365,7 @@ function Signal:remoteDialog()
                 Core:set("remote_url", f[1])
                 Core:set("remote_token", f[2])
                 Core:applyConnection()
+                Core.seq = nil
                 Core:ensureHelper(function(ok, err)
                     if ok then
                         Core:startPolling()
@@ -387,18 +405,18 @@ function Signal:confirmLogout()
             end
             Core:set("linked_once", false)
             Core:refreshStatus()
-            if Core.chat_list then Core.chat_list:onClose() end
+            self:closeScreens()
             UIManager:show(InfoMessage:new{ text = _("This Kindle is no longer linked."), timeout = 3 })
         end,
     })
 end
 
-function Signal:offerRelink(list)
+function Signal:offerRelink()
     UIManager:show(ConfirmBox:new{
         text = _("Signal unlinked this Kindle (it was removed on the phone, or was offline for too long).\n\nLink it again?"),
         ok_text = _("Link again"),
         ok_callback = function()
-            list:onClose()
+            self:closeScreens()
             self:link()
         end,
     })
@@ -486,7 +504,8 @@ function Signal:onResume()
     Core.suspended = false
     if Core.polling then
         -- the Wi-Fi may need a moment; the helper reconnects by itself
-        UIManager:scheduleIn(3, function() Core:poll() end)
+        UIManager:unschedule(Core._poll_fn)
+        UIManager:scheduleIn(3, Core._poll_fn)
     end
 end
 

@@ -29,6 +29,7 @@ local QRLogin = InputContainer:extend{
     name = "signal_link",
     covers_fullscreen = true,
     on_linked = nil,
+    on_close = nil,
 }
 
 function QRLogin:init()
@@ -190,7 +191,7 @@ function QRLogin:restart()
 end
 
 function QRLogin:onSignalEvent(ev)
-    if ev.type ~= "status" then return end
+    if self.closed or ev.type ~= "status" then return end
     local st = ev.status
     if st.linked and (st.state == "connecting" or st.state == "connected") then
         self:rebuild("ui")
@@ -220,6 +221,7 @@ function QRLogin:onClose()
         Core:refreshStatus()
     end
     UIManager:close(self, "full")
+    if self.on_close then self.on_close() end
     return true
 end
 

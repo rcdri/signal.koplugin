@@ -57,14 +57,14 @@ func (a *App) Media(ctx context.Context, chat, id string, idx, maxDim int, inCol
 	if mime == "" {
 		mime = "application/octet-stream"
 	}
-	isImage := md.Kind == "image" || md.Kind == "sticker" || md.Kind == "gif"
+	// Signal's GIFs are usually MP4 videos
+	isImage := (md.Kind == "image" || md.Kind == "sticker" || md.Kind == "gif") && !strings.HasPrefix(mime, "video/")
 	if maxDim > 0 && !isImage {
 		maxDim = 0
 	}
 	dir := filepath.Join(a.dataDir, "media")
 	_ = os.MkdirAll(dir, 0o700)
-	key := sha256.Sum256([]byte(m.Chat + "|" + m.ID + "|" + strconv.Itoa(idx)))
-	orig := filepath.Join(dir, hex.EncodeToString(key[:12]))
+	orig := filepath.Join(dir, mediaName(m, idx))
 	scaled := orig + "-" + strconv.Itoa(maxDim)
 	if inColor {
 		scaled += "-color"
@@ -72,17 +72,25 @@ func (a *App) Media(ctx context.Context, chat, id string, idx, maxDim int, inCol
 	scaled += ".jpg"
 
 	if cachedOnly {
-		if _, err := os.Stat(scaled); err != nil {
-			if _, err := os.Stat(orig); err != nil {
-				if md.Size > autoDownloadMax {
-					return nil, "", errors.New("too large for a preview")
-				}
-				a.backgroundFetch(m, idx, maxDim, inColor)
-				return nil, "", errNotReady
+		if maxDim > 0 {
+			if b, err := os.ReadFile(scaled); err == nil {
+				return b, "image/jpeg", nil
 			}
 		}
+		if _, err := os.Stat(orig); err != nil {
+			if md.Size > autoDownloadMax {
+				return nil, "", errors.New("too large for a preview")
+			}
+			a.backgroundFetch(m, idx, maxDim, inColor)
+			return nil, "", errNotReady
+		}
+		if !mediaLock.TryLock() { // don't make the plugin wait for someone else's download
+			a.backgroundFetch(m, idx, maxDim, inColor)
+			return nil, "", errNotReady
+		}
+	} else {
+		mediaLock.Lock()
 	}
-	mediaLock.Lock()
 	defer mediaLock.Unlock()
 	if maxDim > 0 {
 		if b, err := os.ReadFile(scaled); err == nil {
@@ -101,13 +109,54 @@ func (a *App) Media(ctx context.Context, chat, id string, idx, maxDim int, inCol
 	if maxDim > 0 {
 		b, err := scaleImage(orig, maxDim, inColor)
 		if err == nil {
-			_ = os.WriteFile(scaled, b, 0o600)
+			// renamed into place: previews are read without the lock
+			if err := os.WriteFile(scaled+".tmp", b, 0o600); err == nil {
+				_ = os.Rename(scaled+".tmp", scaled)
+			}
 			return b, "image/jpeg", nil
 		}
 		a.log.Warn().Err(err).Msg("Image scaling failed; sending original")
 	}
 	b, err := os.ReadFile(orig)
 	return b, mime, err
+}
+
+// mediaName is the cache file name of an attachment; scaled copies add a suffix.
+func mediaName(m *Msg, idx int) string {
+	key := sha256.Sum256([]byte(m.Chat + "|" + m.ID + "|" + strconv.Itoa(idx)))
+	return hex.EncodeToString(key[:12])
+}
+
+// forgetMedia deletes the cached files of a message that is going away.
+func (a *App) forgetMedia(m *Msg) {
+	for i := range m.Media {
+		files, _ := filepath.Glob(filepath.Join(a.dataDir, "media", mediaName(m, i)) + "*")
+		for _, f := range files {
+			_ = os.Remove(f)
+		}
+	}
+}
+
+// sweepMedia deletes cached files that no message refers to any more, and
+// unfinished downloads. Only for startup, before anything is downloading.
+func (a *App) sweepMedia() {
+	dir := filepath.Join(a.dataDir, "media")
+	files, err := os.ReadDir(dir)
+	if err != nil || len(files) == 0 {
+		return
+	}
+	keep := map[string]bool{}
+	for _, m := range a.st.MsgsWithMedia(a.ctx, "") {
+		for i := range m.Media {
+			keep[mediaName(m, i)] = true
+		}
+	}
+	for _, f := range files {
+		name, _, _ := strings.Cut(f.Name(), "-")
+		if !keep[name] || strings.HasSuffix(f.Name(), ".tmp") {
+			_ = os.Remove(filepath.Join(dir, f.Name()))
+		}
+	}
 }
 
 // backgroundFetch downloads (and scales) an attachment, then tells the plugin.
@@ -131,10 +180,12 @@ func (a *App) backgroundFetch(m *Msg, idx, maxDim int, inColor bool) {
 			return
 		}
 		cur := a.findMsg(a.ctx, m.Chat, m.ID)
-		if cur != nil {
-			a.names.fill(cur)
-			a.bus.Publish(Event{Type: "media", Chat: m.Chat, Msg: cur})
+		if cur == nil || len(cur.Media) == 0 {
+			a.forgetMedia(m) // deleted while it was downloading
+			return
 		}
+		a.names.fill(cur)
+		a.bus.Publish(Event{Type: "media", Chat: m.Chat, Msg: cur})
 	}()
 }
 
@@ -202,7 +253,7 @@ func scaleImage(path string, maxDim int, inColor bool) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if cfg.Width*cfg.Height > 40_000_000 {
+	if int64(cfg.Width)*int64(cfg.Height) > 40_000_000 { // int is 32 bits on the Kindle
 		return nil, errors.New("image too large")
 	}
 	if _, err = f.Seek(0, io.SeekStart); err != nil {

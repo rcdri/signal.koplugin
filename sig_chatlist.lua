@@ -503,7 +503,11 @@ end
 
 function ChatList:showArchived()
     local list = ChatList:new{ plugin = self.plugin, archived = true }
-    list.on_close = function() self:reload("ui") end
+    list.on_close = function()
+        self.child = nil
+        self:reload("ui")
+    end
+    self.child = list
     UIManager:show(list)
 end
 
@@ -597,7 +601,7 @@ function ChatList:onSignalEvent(ev)
     if self.closed then return end
     if ev.type == "status" then
         if ev.status.state == "logged_out" and ev.old.state ~= "logged_out" and not self.archived then
-            self.plugin:offerRelink(self)
+            self.plugin:offerRelink()
         end
         if not self.child then self:refresh("ui") end
         return

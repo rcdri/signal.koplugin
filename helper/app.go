@@ -52,6 +52,7 @@ type App struct {
 
 	names     *Names
 	sendQueue chan func()
+	msgMu     sync.Mutex // held while a stored message is read, changed and written back
 	lastTS    int64
 	tsMu      sync.Mutex
 }
@@ -186,8 +187,19 @@ func (a *App) Start() {
 		a.setState("unpaired", "")
 		return
 	}
+	a.failInterrupted()
+	a.sweepMedia()
 	a.useDevice(devices[0])
 	a.connect()
+}
+
+// failInterrupted marks messages that were being sent when the helper last
+// stopped as failed, so they can be sent again.
+func (a *App) failInterrupted() {
+	for _, m := range a.st.PendingMsgs(a.ctx) {
+		m.Status, m.Error = "failed", "Interrupted while sending"
+		_ = a.st.PutMsg(a.ctx, m, nil)
+	}
 }
 
 func (a *App) useDevice(dev *store.Device) {
@@ -221,7 +233,7 @@ func (a *App) connectLoop(ctx context.Context, cli *signalmeow.Client) {
 		if err != nil {
 			a.log.Err(err).Msg("Connect failed")
 			a.setState("disconnected", err.Error())
-			wait := time.Duration(min(2<<retry, 120)) * time.Second
+			wait := time.Duration(min(2<<min(retry, 6), 120)) * time.Second
 			select {
 			case <-time.After(wait):
 				continue
@@ -543,7 +555,13 @@ func (a *App) handleEvent(evt events.SignalEvent) bool {
 		if a.syncing == "messages" {
 			a.syncing = ""
 		}
+		connecting := a.state == "connecting"
 		a.mu.Unlock()
+		if connecting {
+			// After Reconnect, signalmeow doesn't report "connected" again if
+			// that was the last thing it reported.
+			a.setState("connected", "")
+		}
 		a.bus.Publish(Event{Type: "state", Text: "synced"})
 	case *events.LoggedOut:
 		go a.loggedOut()
@@ -607,7 +625,8 @@ func (a *App) handleDataMessage(ctx context.Context, chat string, sender uuid.UU
 				if newTimer > 0 {
 					text = "Disappearing messages set to " + fmtDuration(newTimer)
 				}
-				a.storeIncoming(ctx, &Msg{ID: msgID(sender, ts), Chat: chat, TS: int64(ts), Sender: sender.String(),
+				// 1 ms earlier: this can come with a normal message, which needs the real ID
+				a.storeIncoming(ctx, &Msg{ID: msgID(sender, ts-1), Chat: chat, TS: int64(ts) - 1, Sender: sender.String(),
 					FromMe: fromMe, Kind: "system", Text: text}, nil, false)
 			}
 			a.bus.Publish(Event{Type: "chat", Chat: chat})
@@ -621,7 +640,7 @@ func (a *App) handleDataMessage(ctx context.Context, chat string, sender uuid.UU
 	if g := dm.GetGroupV2(); g != nil && len(g.GetGroupChange()) > 0 && dm.Body == nil && len(dm.Attachments) == 0 && dm.Sticker == nil {
 		a.storeIncoming(ctx, &Msg{ID: msgID(sender, ts), Chat: chat, TS: int64(ts), Sender: sender.String(),
 			FromMe: fromMe, Kind: "system", Text: a.names.nameOf(sender) + " updated the group"}, nil, false)
-		go a.names.refreshGroup(a.ctx, chat)
+		go a.names.refreshGroup(a.ctx, chat, g.GetRevision())
 		return
 	}
 	if dm.GroupCallUpdate != nil {
@@ -653,8 +672,16 @@ func (a *App) handleDataMessage(ctx context.Context, chat string, sender uuid.UU
 
 // storeIncoming saves a message, updates the chat and publishes it.
 func (a *App) storeIncoming(ctx context.Context, m *Msg, atts []byte, unread bool) {
+	a.msgMu.Lock()
+	defer a.msgMu.Unlock()
 	if old, _ := a.st.GetMsg(ctx, m.Chat, m.ID); old != nil {
-		// Duplicate delivery: keep reactions and status we already know
+		if old.Kind == "deleted" || old.Edited {
+			return // delivered again: don't bring back the old text
+		}
+		// Duplicate delivery: keep what we already know
+		if m.ExpiresAt == 0 {
+			m.ExpiresAt = old.ExpiresAt
+		}
 		if len(m.Reactions) == 0 {
 			m.Reactions = old.Reactions
 		}
@@ -683,15 +710,32 @@ func (a *App) updateMsg(ctx context.Context, m *Msg) {
 	}
 }
 
+// findMsg finds a message by its ID, or by the ID of one of its edits.
 func (a *App) findMsg(ctx context.Context, chat, id string) *Msg {
 	m, _ := a.st.GetMsg(ctx, chat, id)
 	if m == nil && chat != "" {
 		m, _ = a.st.GetMsg(ctx, "", id)
 	}
+	if m == nil {
+		if orig := a.st.OriginalID(ctx, id); orig != "" {
+			m, _ = a.st.GetMsg(ctx, "", orig)
+		}
+	}
 	return m
 }
 
+// target returns the author and timestamp other Signal clients know a message by.
+func (m *Msg) target() (uuid.UUID, uint64, error) {
+	author, ts, err := parseMsgID(m.ID)
+	if m.Rev > 0 {
+		ts = uint64(m.Rev)
+	}
+	return author, ts, err
+}
+
 func (a *App) applyReaction(ctx context.Context, chat, target string, by uuid.UUID, emoji string, remove bool, ts int64) {
+	a.msgMu.Lock()
+	defer a.msgMu.Unlock()
 	m := a.findMsg(ctx, chat, target)
 	if m == nil {
 		return
@@ -714,16 +758,21 @@ func (a *App) applyReaction(ctx context.Context, chat, target string, by uuid.UU
 }
 
 func (a *App) applyDelete(ctx context.Context, chat, target string) {
+	a.msgMu.Lock()
+	defer a.msgMu.Unlock()
 	m := a.findMsg(ctx, chat, target)
 	if m == nil {
 		return
 	}
+	a.forgetMedia(m)
 	m.Kind, m.Text, m.Media, m.Reply, m.Reactions = "deleted", "", nil, nil, nil
 	_ = a.st.PutMsg(ctx, m, []byte{})
 	a.updateMsg(ctx, m)
 }
 
 func (a *App) handleEdit(ctx context.Context, chat string, sender uuid.UUID, em *signalpb.EditMessage) {
+	a.msgMu.Lock()
+	defer a.msgMu.Unlock()
 	m := a.findMsg(ctx, chat, msgID(sender, em.GetTargetSentTimestamp()))
 	if m == nil || m.Kind == "deleted" {
 		return
@@ -732,6 +781,11 @@ func (a *App) handleEdit(ctx context.Context, chat string, sender uuid.UUID, em 
 	if nm == nil {
 		return
 	}
+	a.st.AddRevision(ctx, nm.ID, m.ID)
+	if nm.TS <= m.Rev {
+		return // an older edit arriving late
+	}
+	m.Rev = nm.TS
 	m.Text = nm.Text
 	m.Edited = true
 	m.Mentions = nm.Mentions
@@ -749,6 +803,8 @@ func (a *App) handleReceipt(ctx context.Context, e *events.Receipt) {
 		return
 	}
 	me := a.myACI()
+	a.msgMu.Lock()
+	defer a.msgMu.Unlock()
 	for _, ts := range e.Content.GetTimestamp() {
 		m := a.findMsg(ctx, "", msgID(me, ts))
 		if m == nil || !m.FromMe || statusRank(m.Status) >= statusRank(status) {
@@ -795,7 +851,11 @@ func (a *App) handleReadSelf(ctx context.Context, e *events.ReadSelf) {
 		left, _ := a.st.IncomingSince(ctx, chat, ts)
 		read, _ := a.st.IncomingSince(ctx, chat, 0)
 		a.startExpiry(ctx, read, ts)
-		a.st.SetUnread(ctx, chat, len(left))
+		unread := len(left)
+		if c, _ := a.st.GetChat(ctx, chat); c != nil {
+			unread = min(unread, c.Unread) // some may have been read here already
+		}
+		a.st.SetUnread(ctx, chat, unread)
 		a.bus.Publish(Event{Type: "chat", Chat: chat})
 	}
 }
@@ -809,6 +869,7 @@ func (a *App) handleDeleteForMe(ctx context.Context, e *events.DeleteForMe) {
 			}
 			if m := a.findMsg(ctx, "", msgID(author, am.GetSentTimestamp())); m != nil {
 				a.st.DeleteMsg(ctx, m.Chat, m.ID)
+				a.forgetMedia(m)
 				a.st.RefreshPreview(ctx, m.Chat)
 				a.bus.Publish(Event{Type: "remove", Chat: m.Chat, Msg: m})
 			}
@@ -819,7 +880,15 @@ func (a *App) handleDeleteForMe(ctx context.Context, e *events.DeleteForMe) {
 // startExpiry starts disappearing-message timers for read messages up to ts.
 func (a *App) startExpiry(ctx context.Context, msgs []*Msg, upTo int64) {
 	now := time.Now().UnixMilli()
+	a.msgMu.Lock()
+	defer a.msgMu.Unlock()
 	for _, m := range msgs {
+		if m.ExpiresIn > 0 && m.ExpiresAt == 0 {
+			// it may have changed since the caller listed it
+			if m, _ = a.st.GetMsg(ctx, m.Chat, m.ID); m == nil {
+				continue
+			}
+		}
 		if m.ExpiresIn > 0 && m.ExpiresAt == 0 && (upTo == 0 || m.TS <= upTo) {
 			m.ExpiresAt = now + int64(m.ExpiresIn)*1000
 			_ = a.st.PutMsg(ctx, m, nil)
@@ -838,6 +907,7 @@ func (a *App) expiryLoop() {
 			gone := a.st.Expired(a.ctx)
 			chats := map[string]bool{}
 			for _, m := range gone {
+				a.forgetMedia(m)
 				a.bus.Publish(Event{Type: "remove", Chat: m.Chat, Msg: m})
 				chats[m.Chat] = true
 			}
@@ -1097,16 +1167,21 @@ func (a *App) baseDataMessage(ctx context.Context, chat string, ts uint64) *sign
 
 func (a *App) Send(chat, text, replyTo, retryID string, names bool) (*Msg, error) {
 	ctx := a.ctx
-	if retryID != "" {
+	// a retry replaces the failed message, once we know we can send at all
+	dropFailed := func() {
+		if retryID == "" {
+			return
+		}
 		if old := a.findMsg(ctx, chat, retryID); old != nil && old.FromMe && old.Status == "failed" {
-			a.st.DeleteMsg(ctx, chat, old.ID)
-			a.bus.Publish(Event{Type: "remove", Chat: chat, Msg: old})
+			a.st.DeleteMsg(ctx, old.Chat, old.ID)
+			a.bus.Publish(Event{Type: "remove", Chat: old.Chat, Msg: old})
 			if replyTo == "" && old.Reply != nil {
 				replyTo = old.Reply.ID
 			}
 		}
 	}
 	if a.demo {
+		dropFailed()
 		return demoSend(a, chat, text, replyTo)
 	}
 	cli := a.client()
@@ -1124,10 +1199,10 @@ func (a *App) Send(chat, text, replyTo, retryID string, names bool) (*Msg, error
 	if c.ReadOnly {
 		return nil, httpErr{403, "Only admins can send messages to this group."}
 	}
+	dropFailed()
 	me := cli.Store.ACI
-	var m *Msg
 	ts := a.nextTS()
-	m = &Msg{ID: msgID(me, ts), Chat: chat, TS: int64(ts), Sender: me.String(), FromMe: true, Kind: "text",
+	m := &Msg{ID: msgID(me, ts), Chat: chat, TS: int64(ts), Sender: me.String(), FromMe: true, Kind: "text",
 		Text: text, Status: "pending"}
 	dm := a.baseDataMessage(ctx, chat, ts)
 	dm.Body = proto.String(text)
@@ -1137,7 +1212,7 @@ func (a *App) Send(chat, text, replyTo, retryID string, names bool) (*Msg, error
 	}
 	if replyTo != "" {
 		if q := a.findMsg(ctx, chat, replyTo); q != nil {
-			author, qts, err := parseMsgID(q.ID)
+			author, qts, err := q.target()
 			if err == nil {
 				dm.Quote = &signalpb.DataMessage_Quote{
 					Id:              proto.Uint64(qts),
@@ -1157,8 +1232,9 @@ func (a *App) Send(chat, text, replyTo, retryID string, names bool) (*Msg, error
 	a.storeIncoming(ctx, m, nil, false)
 	a.st.SetUnread(ctx, chat, 0)
 	sent := *m
-	err := a.enqueue(func() {
-		err := a.deliver(ctx, chat, signalmeow.WrapDataMessage(dm))
+	finish := func(err error) {
+		a.msgMu.Lock()
+		defer a.msgMu.Unlock()
 		cur := a.findMsg(ctx, chat, sent.ID)
 		if cur == nil {
 			return
@@ -1172,9 +1248,15 @@ func (a *App) Send(chat, text, replyTo, retryID string, names bool) (*Msg, error
 		_ = a.st.PutMsg(ctx, cur, nil)
 		a.names.fill(cur)
 		a.bus.Publish(Event{Type: "msg", Chat: chat, Msg: cur})
-	})
+	}
+	err := a.enqueue(func() { finish(a.deliver(ctx, chat, signalmeow.WrapDataMessage(dm))) })
 	if err != nil {
+		finish(err)
 		return nil, err
+	}
+	if sent.Reply != nil {
+		r := *sent.Reply // the published message shares it
+		sent.Reply = &r
 	}
 	a.names.fill(&sent)
 	if names {
@@ -1211,6 +1293,8 @@ func (a *App) Edit(chat, id, text string) error {
 		return demoEdit(a, chat, id, text)
 	}
 	ctx := a.ctx
+	a.msgMu.Lock()
+	defer a.msgMu.Unlock()
 	m := a.findMsg(ctx, chat, id)
 	if m == nil || !m.FromMe || m.Kind == "deleted" {
 		return errors.New("can't edit this message")
@@ -1222,21 +1306,37 @@ func (a *App) Edit(chat, id, text string) error {
 	if text == "" {
 		return errors.New("empty message")
 	}
-	_, origTS, err := parseMsgID(m.ID)
+	author, targetTS, err := m.target()
 	if err != nil {
 		return err
 	}
-	dm := a.baseDataMessage(ctx, chat, a.nextTS())
+	before := *m
+	ts := a.nextTS()
+	dm := a.baseDataMessage(ctx, chat, ts)
 	dm.Body = proto.String(text)
-	m.Text, m.Edited = text, true
-	a.updateMsg(ctx, m)
-	return a.enqueue(func() {
-		if err := a.deliver(ctx, chat, signalmeow.WrapEditMessage(&signalpb.EditMessage{
-			TargetSentTimestamp: proto.Uint64(origTS), DataMessage: dm,
-		})); err != nil {
-			a.bus.Publish(Event{Type: "error", Chat: chat, Text: "Edit not sent: " + friendlySendError(err)})
+	err = a.enqueue(func() {
+		err := a.deliver(ctx, chat, signalmeow.WrapEditMessage(&signalpb.EditMessage{
+			TargetSentTimestamp: proto.Uint64(targetTS), DataMessage: dm,
+		}))
+		if err == nil {
+			return
+		}
+		a.bus.Publish(Event{Type: "error", Chat: chat, Text: "Edit not sent: " + friendlySendError(err)})
+		// nobody else has this edit: go back to what they see
+		a.msgMu.Lock()
+		defer a.msgMu.Unlock()
+		if cur := a.findMsg(ctx, chat, before.ID); cur != nil && cur.Rev == int64(ts) {
+			cur.Text, cur.Edited, cur.Rev = before.Text, before.Edited, before.Rev
+			a.updateMsg(ctx, cur)
 		}
 	})
+	if err != nil {
+		return err
+	}
+	a.st.AddRevision(ctx, msgID(author, ts), m.ID)
+	m.Text, m.Edited, m.Rev = text, true, int64(ts)
+	a.updateMsg(ctx, m)
+	return nil
 }
 
 func (a *App) Delete(chat, id string, forEveryone bool) error {
@@ -1247,6 +1347,7 @@ func (a *App) Delete(chat, id string, forEveryone bool) error {
 	}
 	if !forEveryone || a.demo || m.Status == "failed" || m.Status == "pending" {
 		a.st.DeleteMsg(ctx, m.Chat, m.ID)
+		a.forgetMedia(m)
 		a.st.RefreshPreview(ctx, m.Chat)
 		a.bus.Publish(Event{Type: "remove", Chat: m.Chat, Msg: m})
 		a.bus.Publish(Event{Type: "chat", Chat: m.Chat})
@@ -1255,13 +1356,13 @@ func (a *App) Delete(chat, id string, forEveryone bool) error {
 	if !m.FromMe {
 		return errors.New("you can only delete your own messages for everyone")
 	}
-	_, origTS, err := parseMsgID(m.ID)
+	_, targetTS, err := m.target()
 	if err != nil {
 		return err
 	}
 	dm := a.baseDataMessage(ctx, chat, a.nextTS())
 	dm.ProfileKey = nil
-	dm.Delete = &signalpb.DataMessage_Delete{TargetSentTimestamp: proto.Uint64(origTS)}
+	dm.Delete = &signalpb.DataMessage_Delete{TargetSentTimestamp: proto.Uint64(targetTS)}
 	a.applyDelete(ctx, chat, m.ID)
 	return a.enqueue(func() {
 		if err := a.deliver(ctx, chat, signalmeow.WrapDataMessage(dm)); err != nil {
@@ -1273,6 +1374,9 @@ func (a *App) Delete(chat, id string, forEveryone bool) error {
 func (a *App) React(chat, id, emoji string) error {
 	ctx := a.ctx
 	emoji = namesToEmoji(strings.TrimSpace(emoji))
+	if strings.HasPrefix(emoji, ":") {
+		return httpErr{400, "There's no emoji called " + emoji + "."}
+	}
 	m := a.findMsg(ctx, chat, id)
 	if m == nil || m.Kind == "deleted" {
 		return errors.New("no such message")
@@ -1294,14 +1398,14 @@ func (a *App) React(chat, id, emoji string) error {
 	if a.demo {
 		return nil
 	}
-	author, origTS, err := parseMsgID(m.ID)
+	author, targetTS, err := m.target()
 	if err != nil {
 		return err
 	}
 	dm := a.baseDataMessage(ctx, chat, a.nextTS())
 	dm.Reaction = &signalpb.DataMessage_Reaction{
 		Emoji: proto.String(emoji), Remove: proto.Bool(remove),
-		TargetAuthorAciBinary: author[:], TargetSentTimestamp: proto.Uint64(origTS),
+		TargetAuthorAciBinary: author[:], TargetSentTimestamp: proto.Uint64(targetTS),
 	}
 	return a.enqueue(func() {
 		if err := a.deliver(ctx, chat, signalmeow.WrapDataMessage(dm)); err != nil {
@@ -1375,8 +1479,12 @@ func (a *App) SetChatFlags(ctx context.Context, b reqBody) error {
 }
 
 func (a *App) ClearChat(ctx context.Context, chat string) error {
+	media := a.st.MsgsWithMedia(ctx, chat)
 	if err := a.st.ClearChat(ctx, chat); err != nil {
 		return err
+	}
+	for _, m := range media {
+		a.forgetMedia(m)
 	}
 	a.bus.Publish(Event{Type: "chat", Chat: chat, Reload: true})
 	return nil

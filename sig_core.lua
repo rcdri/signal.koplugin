@@ -9,17 +9,18 @@ local DataStorage = require("datastorage")
 local LuaSettings = require("luasettings")
 local UIManager = require("ui/uimanager")
 local ffi = require("ffi")
+local ffiutil = require("ffi/util")
 local logger = require("logger")
 local util = require("util")
 local Client = require("sig_client")
 local _ = require("gettext")
-local T = require("ffi/util").template
+local T = ffiutil.template
 
 pcall(ffi.cdef, "int getpid(void);")
 
 local Core = {
     status = { state = "stopped" },
-    seq = 0,
+    seq = 0, -- last event seen; nil: unknown, start from the newest one
     listeners = {},
     polling = false,
     fast = false,
@@ -49,6 +50,17 @@ function Core:init(plugin_path)
         self.settings:flush()
     end
     self:applyConnection()
+    -- a helper on another computer has been running: its old events aren't news
+    if self:isRemote() then self.seq = nil end
+    self:clearPhotos()
+end
+
+--- Deletes the plugin's copies of photos. They only live while a chat is open, so
+-- that deleted and disappearing ones don't stay behind; the helper has its own cache.
+function Core:clearPhotos()
+    for _, name in ipairs({ "thumbs", "view" }) do
+        ffiutil.purgeDir(self.data_dir .. "/" .. name)
+    end
 end
 
 function Core:get(key, default)
@@ -185,6 +197,7 @@ function Core:spawnHelper()
         util.shell_escape({ self:get("device_name", "Kindle (KOReader)") }), util.shell_escape({ log }))
     logger.info("signal: starting helper", path)
     os.execute(cmd)
+    self.seq = 0 -- a new helper counts from the start
     self.spawned_at = os.time()
     return true
 end
@@ -220,6 +233,7 @@ function Core:ensureHelper(callback)
             local cbs = self._starting
             self._starting = nil
             self:setStatus(s)
+            self:emit({ type = "reload" }) -- events of a helper that stopped may have been missed
             for _, cb in ipairs(cbs) do cb(true) end
             return
         end
@@ -277,7 +291,10 @@ end
 function Core:poll()
     if not self.polling then return end
     if self.suspended then return end
-    local res, err, code = Client.get("/events", { since = self.seq, wait = 0 }, 3)
+    -- a number no helper has reached gets us its current one (as a string: Lua
+    -- would write a number this big as 9.007e+15)
+    local since = self.seq or "9007199254740991"
+    local res, err = Client.get("/events", { since = since, wait = 0 }, 3)
     if not res then
         if self.status.state ~= "helper_down" then
             logger.warn("signal: poll failed", err)
@@ -298,7 +315,7 @@ function Core:poll()
             local status_changed = false
             local new_msgs = {}
             for _, ev in ipairs(res.events or {}) do
-                self.seq = math.max(self.seq, ev.seq or 0)
+                self.seq = math.max(self.seq or 0, ev.seq or 0)
                 if ev.type == "state" or ev.type == "qr" then
                     status_changed = true
                 end
@@ -311,10 +328,11 @@ function Core:poll()
                 self:emit(ev)
             end
             if #new_msgs > 0 then self:notify(new_msgs) end
-            if res.seq and res.seq > self.seq then self.seq = res.seq end
+            self.seq = math.max(self.seq or 0, res.seq or 0)
         end
     end
     if self.polling then
+        UIManager:unschedule(self._poll_fn) -- never more than one poll waiting
         UIManager:scheduleIn(self:interval(), self._poll_fn)
     end
 end

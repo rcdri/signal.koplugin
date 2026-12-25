@@ -53,6 +53,7 @@ type Msg struct {
 	Status     string     `json:"status,omitempty"` // pending, sent, delivered, read, failed
 	Error      string     `json:"error,omitempty"`
 	Edited     bool       `json:"edited,omitempty"`
+	Rev        int64      `json:"rev,omitempty"` // sent timestamp of the latest edit; the ID keeps the original one
 	ViewOnce   bool       `json:"view_once,omitempty"`
 	ExpiresIn  int        `json:"expires_in,omitempty"` // seconds (disappearing messages)
 	ExpiresAt  int64      `json:"expires_at,omitempty"` // ms
@@ -170,6 +171,10 @@ CREATE TABLE IF NOT EXISTS kp_msg (
 CREATE INDEX IF NOT EXISTS kp_msg_ts ON kp_msg (chat, ts);
 CREATE INDEX IF NOT EXISTS kp_msg_id ON kp_msg (id);
 CREATE INDEX IF NOT EXISTS kp_msg_exp ON kp_msg (expires_at) WHERE expires_at > 0;
+CREATE TABLE IF NOT EXISTS kp_edit (
+	id TEXT PRIMARY KEY,
+	orig TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS kp_name (
 	id TEXT PRIMARY KEY,
 	name TEXT NOT NULL,
@@ -209,7 +214,7 @@ func (s *Store) SetKV(ctx context.Context, k, v string) {
 }
 
 func (s *Store) Wipe(ctx context.Context) error {
-	for _, t := range []string{"kp_chat", "kp_msg", "kp_name", "kp_kv"} {
+	for _, t := range []string{"kp_chat", "kp_msg", "kp_edit", "kp_name", "kp_kv"} {
 		if _, err := s.db.Exec(ctx, "DELETE FROM "+t); err != nil {
 			return err
 		}
@@ -360,6 +365,47 @@ func (s *Store) GetMsg(ctx context.Context, chat, id string) (*Msg, error) {
 	return &m, json.Unmarshal([]byte(data), &m)
 }
 
+// AddRevision remembers that an edit's ID stands for the original message:
+// Signal addresses an edited message by the timestamp of its latest edit.
+func (s *Store) AddRevision(ctx context.Context, id, orig string) {
+	_, _ = s.db.Exec(ctx, `INSERT INTO kp_edit (id, orig) VALUES ($1, $2) ON CONFLICT (id) DO NOTHING`, id, orig)
+}
+
+// OriginalID returns the original message ID for an edit's ID, or "".
+func (s *Store) OriginalID(ctx context.Context, id string) string {
+	var orig string
+	_ = s.db.QueryRow(ctx, `SELECT orig FROM kp_edit WHERE id=$1`, id).Scan(&orig)
+	return orig
+}
+
+// msgsLike returns the messages whose stored JSON contains a piece of text
+// (quotes inside message text are escaped, so field names can't be faked).
+func (s *Store) msgsLike(ctx context.Context, chat, part string) (out []*Msg) {
+	rows, err := s.db.Query(ctx, `SELECT data FROM kp_msg WHERE ($1='' OR chat=$1) AND instr(data, $2) > 0`, chat, part)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var data string
+		var m Msg
+		if rows.Scan(&data) == nil && json.Unmarshal([]byte(data), &m) == nil {
+			out = append(out, &m)
+		}
+	}
+	return out
+}
+
+// MsgsWithMedia lists the messages with attachments of a chat ("" for all chats).
+func (s *Store) MsgsWithMedia(ctx context.Context, chat string) []*Msg {
+	return s.msgsLike(ctx, chat, `"media":[`)
+}
+
+// PendingMsgs lists the messages that were still being sent.
+func (s *Store) PendingMsgs(ctx context.Context) []*Msg {
+	return s.msgsLike(ctx, "", `"status":"pending"`)
+}
+
 func (s *Store) GetAtts(ctx context.Context, chat, id string) ([]byte, error) {
 	var b []byte
 	err := s.db.QueryRow(ctx, `SELECT atts FROM kp_msg WHERE chat=$1 AND id=$2`, chat, id).Scan(&b)
@@ -449,12 +495,6 @@ func (s *Store) Expired(ctx context.Context) (out []*Msg) {
 		_, _ = s.db.Exec(ctx, `DELETE FROM kp_msg WHERE expires_at > 0 AND expires_at <= $1`, now)
 	}
 	return out
-}
-
-// TrimChat keeps only the newest keep messages of a chat.
-func (s *Store) TrimChat(ctx context.Context, chat string, keep int) {
-	_, _ = s.db.Exec(ctx, `DELETE FROM kp_msg WHERE chat=$1 AND id IN (
-		SELECT id FROM kp_msg WHERE chat=$1 ORDER BY ts DESC LIMIT -1 OFFSET $2)`, chat, keep)
 }
 
 // ---- names

@@ -193,7 +193,11 @@ func (n *Names) contactsChanged(rs []*types.Recipient) {
 		name := displayName(r)
 		n.mu.Lock()
 		old := n.cache[r.ACI]
-		n.cache[r.ACI] = nameEntry{name: name, phone: r.E164, at: time.Now()}
+		if name != "" {
+			n.cache[r.ACI] = nameEntry{name: name, phone: r.E164, at: time.Now()}
+		} else {
+			delete(n.cache, r.ACI) // so that lookup asks for the profile
+		}
 		n.mu.Unlock()
 		if old.name != name || old.phone != r.E164 {
 			changed = true
@@ -270,7 +274,7 @@ func (n *Names) groupWorker() {
 		case <-n.a.ctx.Done():
 			return
 		case chat := <-n.groupQ:
-			n.refreshGroup(n.a.ctx, chat)
+			n.refreshGroup(n.a.ctx, chat, 0)
 			n.mu.Lock()
 			delete(n.groupsQ, chat)
 			n.mu.Unlock()
@@ -278,14 +282,16 @@ func (n *Names) groupWorker() {
 	}
 }
 
-func (n *Names) refreshGroup(ctx context.Context, chat string) {
+// refreshGroup stores a group's details. signalmeow may answer from its cache
+// if that is at least at the given revision.
+func (n *Names) refreshGroup(ctx context.Context, chat string, revision uint32) {
 	cli := n.a.client()
 	if cli == nil || !isGroupChat(chat) {
 		return
 	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	g, _, err := cli.RetrieveGroupByID(ctx, types.GroupIdentifier(chat), 0)
+	g, _, err := cli.RetrieveGroupByID(ctx, types.GroupIdentifier(chat), revision)
 	if err != nil || g == nil {
 		n.a.log.Debug().Err(err).Str("group", chat).Msg("Group fetch failed")
 		return
@@ -301,11 +307,8 @@ func (n *Names) refreshGroup(ctx context.Context, chat string) {
 	}
 	_ = n.a.st.EnsureChat(ctx, chat, "group")
 	n.a.st.SetChatGroupInfo(ctx, chat, strings.TrimSpace(g.Title), len(g.Members), readOnly)
-	if g.DisappearingMessagesDuration > 0 {
-		if t, _ := n.a.st.ChatTimer(ctx, chat); t == 0 {
-			n.a.st.SetChatTimer(ctx, chat, int(g.DisappearingMessagesDuration), 0)
-		}
-	}
+	// for groups, the group itself says what the timer is (0: turned off)
+	n.a.st.SetChatTimer(ctx, chat, int(g.DisappearingMessagesDuration), 0)
 	n.a.bus.Publish(Event{Type: "chat", Chat: chat})
 	for _, m := range g.Members {
 		if m.ACI != cli.Store.ACI {

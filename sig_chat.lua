@@ -32,7 +32,6 @@ local TitleBar = require("ui/widget/titlebar")
 local UIManager = require("ui/uimanager")
 local VerticalGroup = require("ui/widget/verticalgroup")
 local VerticalSpan = require("ui/widget/verticalspan")
-local logger = require("logger")
 local util = require("util")
 local Client = require("sig_client")
 local Core = require("sig_core")
@@ -113,8 +112,11 @@ function ChatView:index()
     end
 end
 
-function ChatView:loadInitial()
-    local res, err = Client.get("/messages", { chat = self.chat.id, limit = PAGE_SIZE }, 8)
+--- Loads the newest messages; keep_loaded also reloads the older ones already on the list.
+function ChatView:loadInitial(keep_loaded)
+    local limit = PAGE_SIZE
+    if keep_loaded then limit = math.min(200, math.max(limit, #self.msgs)) end -- 200: the helper's maximum
+    local res, err = Client.get("/messages", { chat = self.chat.id, limit = limit }, 8)
     if not res then
         self.load_error = err
         self.msgs = {}
@@ -190,11 +192,11 @@ end
 function ChatView:mediaLine(md, m, idx)
     local label = Format.mediaLabel(md)
     local extra = {}
-    if md.kind == "voice" or md.kind == "audio" or md.kind == "video" then
+    if Format.isPicture(md) then
+        table.insert(extra, _("tap to view"))
+    elseif md.kind == "voice" or md.kind == "audio" or md.kind == "video" or md.kind == "gif" then
         if md.secs and md.secs > 0 then table.insert(extra, Format.duration(md.secs)) end
         table.insert(extra, _("play it on your phone"))
-    elseif md.kind == "image" or md.kind == "gif" or md.kind == "sticker" then
-        table.insert(extra, _("tap to view"))
     else
         if md.size and md.size > 0 then table.insert(extra, Format.size(md.size)) end
         table.insert(extra, _("tap to save"))
@@ -206,7 +208,7 @@ end
 function ChatView:thumbnail(m, idx, max_w)
     if not Core:get("show_photos", true) then return nil end
     local md = m.media[idx]
-    if not (md.kind == "image" or md.kind == "sticker" or md.kind == "gif") then return nil end
+    if not Format.isPicture(md) then return nil end
     local size = md.kind == "sticker" and math.floor(max_w * 0.45) or max_w
     local dir = Core.data_dir .. "/thumbs"
     util.makePath(dir)
@@ -613,6 +615,8 @@ function ChatView:render(mode, bars_only)
         local body_end = body.y + body.h
         UIManager:setDirty(self, mode or "ui", Geom:new{ x = 0, y = 0, w = self.width, h = body.y })
         UIManager:setDirty(self, mode or "ui", Geom:new{ x = 0, y = body_end, w = self.width, h = self.height - body_end })
+        -- only for the repaint that follows now; there's none while another screen covers us
+        UIManager:tickAfterNext(function() self.keep_photos = nil end)
     else
         UIManager:setDirty(self, mode or "ui")
     end
@@ -694,7 +698,7 @@ function ChatView:onTapBody(_, ges)
     if not m then return true end
     if m.from_me and m.status == "failed" then
         self:retry(m)
-    elseif m.media and m.media[1] and (m.media[1].kind == "image" or m.media[1].kind == "gif" or m.media[1].kind == "sticker") then
+    elseif m.media and m.media[1] and Format.isPicture(m.media[1]) then
         self:openMedia(m, 1)
     elseif m._truncated then
         self:showFull(m)
@@ -729,10 +733,10 @@ function ChatView:messageActions(m)
     if not deleted then
         for i, md in ipairs(m.media or {}) do
             local label
-            if md.kind == "image" or md.kind == "gif" or md.kind == "sticker" then
+            if Format.isPicture(md) then
                 label = _("View photo")
                 if md.kind == "sticker" then label = _("View sticker") end
-            elseif md.kind == "file" or md.kind == "audio" or md.kind == "video" or md.kind == "voice" then
+            elseif md.kind ~= "sticker" then
                 label = T(_("Save %1 to the Kindle"), Format.mediaLabel(md))
             end
             if label then
@@ -888,7 +892,7 @@ end
 function ChatView:openMedia(m, idx)
     local md = m.media[idx]
     if not md then return end
-    local is_image = md.kind == "image" or md.kind == "gif" or md.kind == "sticker"
+    local is_image = Format.isPicture(md)
     local wait = InfoMessage:new{ text = is_image and _("Loading photo…") or _("Downloading…") }
     UIManager:show(wait)
     UIManager:forceRePaint()
@@ -1024,6 +1028,9 @@ function ChatView:upsert(m)
         self:invalidate(m.id)
         return false
     end
+    if self.more and self.msgs[1] and m.ts < self.msgs[1].ts then
+        return false -- older than what's loaded: loadOlder gets it, with the ones in between
+    end
     local pos = #self.msgs + 1
     while pos > 1 and self.msgs[pos - 1].ts > m.ts do
         pos = pos - 1
@@ -1086,7 +1093,7 @@ function ChatView:onSignalEvent(ev)
     elseif ev.type == "chat" and mine then
         self:refreshChatInfo()
         if ev.reload then self:loadInitial() end
-        self:scheduleRender()
+        self:scheduleRender(not ev.reload)
     elseif ev.type == "typing" and mine then
         local name
         if ev.new then
@@ -1105,11 +1112,11 @@ function ChatView:onSignalEvent(ev)
             self.typing = name
             self:scheduleRender(true)
             if name then
-                UIManager:unschedule(self._typing_off)
                 self._typing_off = self._typing_off or function()
                     self.typing = nil
                     self:scheduleRender(true)
                 end
+                UIManager:unschedule(self._typing_off)
                 UIManager:scheduleIn(15, self._typing_off)
             end
         end
@@ -1119,7 +1126,7 @@ function ChatView:onSignalEvent(ev)
         local keep_bottom = self:atBottom()
         local old_bottom_id = self.msgs[self.bottom] and self.msgs[self.bottom].id
         self:refreshChatInfo()
-        self:loadInitial()
+        self:loadInitial(true)
         if not keep_bottom and old_bottom_id and self.by_id[old_bottom_id] then
             self.bottom = self.by_id[old_bottom_id]
         end
@@ -1136,6 +1143,7 @@ end
 function ChatView:onClose()
     if self.closed then return true end
     self.closed = true
+    if self._typing_off then UIManager:unschedule(self._typing_off) end
     Core.drafts = Core.drafts or {}
     Core.drafts[self.chat.id] = (self.draft and self.draft ~= "") and self.draft or nil
     if Core.open_chat == self.chat.id then Core.open_chat = nil end
@@ -1150,6 +1158,7 @@ function ChatView:onCloseWidget()
         if c.widget and c.widget.free then pcall(c.widget.free, c.widget) end
     end
     self.wcache = {}
+    Core:clearPhotos()
 end
 
 return ChatView

@@ -178,6 +178,7 @@ func emojiNames(r *http.Request) bool { return r.Header.Get("X-Emoji") == "names
 
 func (s *server) routes() http.Handler {
 	mux := http.NewServeMux()
+	var stopOnce sync.Once
 	a := s.app
 	h := func(path string, fn http.HandlerFunc) { mux.HandleFunc(path, s.auth(fn)) }
 	post := func(path string, fn func(ctx context.Context, b reqBody, names bool) (any, error)) {
@@ -226,7 +227,7 @@ func (s *server) routes() http.Handler {
 		return nil, nil
 	})
 	post("/shutdown", func(ctx context.Context, b reqBody, _ bool) (any, error) {
-		go func() { time.Sleep(100 * time.Millisecond); close(s.stop) }()
+		go func() { time.Sleep(100 * time.Millisecond); stopOnce.Do(func() { close(s.stop) }) }()
 		return nil, nil
 	})
 	h("/chats", func(w http.ResponseWriter, r *http.Request) {

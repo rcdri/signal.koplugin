@@ -97,8 +97,8 @@ func (a *App) convertDataMessage(chat string, sender uuid.UUID, dm *signalpb.Dat
 		if err == nil {
 			r := &Reply{ID: msgID(author, q.GetId()), Sender: author.String()}
 			r.Text, _ = a.applyMentions(q.GetText(), q.GetBodyRanges())
-			if orig, _ := a.st.GetMsg(a.ctx, chat, r.ID); orig != nil {
-				r.Text = orig.Preview()
+			if orig := a.findMsg(a.ctx, chat, r.ID); orig != nil {
+				r.ID, r.Text = orig.ID, orig.Preview()
 			} else if r.Text == "" && len(q.GetAttachments()) > 0 {
 				r.Text = "[Attachment]"
 				ct := q.GetAttachments()[0].GetContentType()
@@ -230,8 +230,10 @@ func (a *App) maybeFetchLongText(chat, id string, dm *signalpb.DataMessage) {
 		if len(data) > 256<<10 {
 			data = data[:256<<10]
 		}
+		a.msgMu.Lock()
+		defer a.msgMu.Unlock()
 		m := a.findMsg(a.ctx, chat, id)
-		if m == nil {
+		if m == nil || m.Kind == "deleted" || m.Edited {
 			return
 		}
 		m.Text = string(data)
