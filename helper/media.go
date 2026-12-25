@@ -45,8 +45,9 @@ const autoDownloadMax = 8 << 20
 const maxMediaBytes = 100 << 20
 
 // Media returns attachment idx of a message. With maxDim > 0, images are
-// scaled to fit maxDim×maxDim and returned as grayscale JPEG (e-ink friendly).
-func (a *App) Media(ctx context.Context, chat, id string, idx, maxDim int, cachedOnly bool) ([]byte, string, error) {
+// scaled to fit maxDim×maxDim and returned as JPEG: grayscale (smaller, for
+// black and white e-ink), or color if inColor is set.
+func (a *App) Media(ctx context.Context, chat, id string, idx, maxDim int, inColor, cachedOnly bool) ([]byte, string, error) {
 	m := a.findMsg(ctx, chat, id)
 	if m == nil || idx < 0 || idx >= len(m.Media) {
 		return nil, "", errors.New("no such attachment")
@@ -64,7 +65,11 @@ func (a *App) Media(ctx context.Context, chat, id string, idx, maxDim int, cache
 	_ = os.MkdirAll(dir, 0o700)
 	key := sha256.Sum256([]byte(m.Chat + "|" + m.ID + "|" + strconv.Itoa(idx)))
 	orig := filepath.Join(dir, hex.EncodeToString(key[:12]))
-	scaled := orig + "-" + strconv.Itoa(maxDim) + ".jpg"
+	scaled := orig + "-" + strconv.Itoa(maxDim)
+	if inColor {
+		scaled += "-color"
+	}
+	scaled += ".jpg"
 
 	if cachedOnly {
 		if _, err := os.Stat(scaled); err != nil {
@@ -72,7 +77,7 @@ func (a *App) Media(ctx context.Context, chat, id string, idx, maxDim int, cache
 				if md.Size > autoDownloadMax {
 					return nil, "", errors.New("too large for a preview")
 				}
-				a.backgroundFetch(m, idx, maxDim)
+				a.backgroundFetch(m, idx, maxDim, inColor)
 				return nil, "", errNotReady
 			}
 		}
@@ -94,7 +99,7 @@ func (a *App) Media(ctx context.Context, chat, id string, idx, maxDim int, cache
 		}
 	}
 	if maxDim > 0 {
-		b, err := scaleImage(orig, maxDim)
+		b, err := scaleImage(orig, maxDim, inColor)
 		if err == nil {
 			_ = os.WriteFile(scaled, b, 0o600)
 			return b, "image/jpeg", nil
@@ -106,7 +111,7 @@ func (a *App) Media(ctx context.Context, chat, id string, idx, maxDim int, cache
 }
 
 // backgroundFetch downloads (and scales) an attachment, then tells the plugin.
-func (a *App) backgroundFetch(m *Msg, idx, maxDim int) {
+func (a *App) backgroundFetch(m *Msg, idx, maxDim int, inColor bool) {
 	key := m.Chat + "|" + m.ID + "|" + strconv.Itoa(idx)
 	bgMu.Lock()
 	if bgBusy[key] {
@@ -121,7 +126,7 @@ func (a *App) backgroundFetch(m *Msg, idx, maxDim int) {
 			delete(bgBusy, key)
 			bgMu.Unlock()
 		}()
-		if _, _, err := a.Media(a.ctx, m.Chat, m.ID, idx, maxDim, false); err != nil {
+		if _, _, err := a.Media(a.ctx, m.Chat, m.ID, idx, maxDim, inColor, false); err != nil {
 			a.log.Debug().Err(err).Str("msg", m.ID).Msg("Preview download failed")
 			return
 		}
@@ -187,7 +192,7 @@ func (a *App) download(ctx context.Context, m *Msg, idx int, dest string) error 
 	return os.Rename(tmp.Name(), dest)
 }
 
-func scaleImage(path string, maxDim int) ([]byte, error) {
+func scaleImage(path string, maxDim int, inColor bool) ([]byte, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, err
@@ -216,7 +221,12 @@ func scaleImage(path string, maxDim int) ([]byte, error) {
 			w, h = max(1, w*maxDim/h), maxDim
 		}
 	}
-	dst := image.NewGray(image.Rect(0, 0, w, h))
+	var dst draw.Image
+	if r := image.Rect(0, 0, w, h); inColor {
+		dst = image.NewRGBA(r)
+	} else {
+		dst = image.NewGray(r)
+	}
 	// Transparent stickers: paint white first
 	draw.Draw(dst, dst.Bounds(), &image.Uniform{C: color.White}, image.Point{}, draw.Src)
 	draw.ApproxBiLinear.Scale(dst, dst.Bounds(), src, b, draw.Over, nil)

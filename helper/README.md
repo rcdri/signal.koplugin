@@ -65,5 +65,5 @@ All responses are JSON. Send `X-Emoji: names` to get emoji as `:names:`;
 | `POST /read {chat}` | Read receipts (if enabled on the account) and sync to the phone. |
 | `POST /chat-flag {chat, pinned?, muted?, archived?}`, `/clear-chat {chat}` | Local only. |
 | `POST /open {chat}`, `POST /lookup {phone \| username}`, `GET /contacts` | Start chats. |
-| `GET /media?chat=&id=&idx=[&max=PX][&cached=1]` | Attachment bytes. `max` scales images to grayscale JPEG; `cached=1` answers 202 and downloads in the background (then a `media` event). |
+| `GET /media?chat=&id=&idx=[&max=PX][&color=1][&cached=1]` | Attachment bytes. `max` scales images to JPEG, grayscale unless `color=1`; `cached=1` answers 202 and downloads in the background (then a `media` event). |
 | `GET /events?since=SEQ&wait=SECONDS` | msg, remove, chat, chats, names, media, typing, reaction, state, qr, error. `reset: true` means reload everything. |

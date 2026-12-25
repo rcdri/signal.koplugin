@@ -45,6 +45,10 @@ The device name shown on the phone is "Kindle (KOReader)"; change it in
 - **Delivery ticks**: ◷ sending, ✓ sent, ✓✓ delivered, ✓✓ read, ⚠ not sent
   (tap to retry).
 - **Notifications** appear briefly while you read. Muted chats stay quiet.
+- **Color**: photos and stickers are in color on color devices, unless you turn
+  off KOReader's own color rendering setting. The Kindle Colorsoft needs a
+  KOReader nightly from 18 October 2026 or later (or a stable release after
+  v2026.07.2); older versions can't use its color refresh modes.
 - **Disappearing messages** are honoured: they are deleted from the Kindle when
   their timer runs out.
 - **New chat** lists your contacts, or finds someone by phone number or Signal
@@ -56,7 +60,7 @@ The device name shown on the phone is "Kindle (KOReader)"; change it in
 |---|---|
 | Stay connected while reading | On by default. Keeps the helper running so messages and notifications arrive while you read. Turn it off to save battery; Signal then only connects while it's open. |
 | Notifications / message text | Pop‑ups, and whether they show the message text. |
-| Show photos in chats | Downloads photos (up to 8 MB) and shows them inline. |
+| Show photos in chats | Downloads photos (up to 8 MB) and shows them inline, in color on color screens. |
 | Text size | Message text size. |
 | Advanced | Helper log, restart, reconnect, device name, helper on another computer. |
 | Unlink this Kindle | Removes the Kindle from your account and deletes its data. |

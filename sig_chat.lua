@@ -52,6 +52,16 @@ local ChatView = InputContainer:extend{
 local PAGE_SIZE = 50
 local MAX_TEXT = 1500 -- longer messages get "Read more"
 
+--- Ask the helper for color photos? Follows KOReader's own color rendering setting.
+local function wantColor()
+    return Screen:isColorEnabled()
+end
+
+--- Kaleido e-ink (Kindle Colorsoft, color Kobos) only shows color when a refresh asks for it.
+local function needsColorRefresh()
+    return wantColor() and Device.hasKaleidoWfm ~= nil and Device:hasKaleidoWfm()
+end
+
 -- Signal's default reactions, as the helper names them.
 ChatView.REACTIONS = { ":heart:", ":thumbsup:", ":thumbsdown:", ":joy:", ":open_mouth:", ":cry:" }
 ChatView.QUICK_EMOJI = {
@@ -200,10 +210,12 @@ function ChatView:thumbnail(m, idx, max_w)
     local size = md.kind == "sticker" and math.floor(max_w * 0.45) or max_w
     local dir = Core.data_dir .. "/thumbs"
     util.makePath(dir)
-    local path = string.format("%s/%s-%d-%d.jpg", dir, m.id:gsub("[^%w]", "_"), idx, size)
+    local color = wantColor()
+    local name = m.id:gsub("[^%w]", "_")
+    local path = string.format("%s/%s-%d-%d%s.jpg", dir, name, idx, size, color and "-color" or "")
     if not util.fileExists(path) then
         local ok = Client.download("/media", {
-            chat = m.chat, id = m.id, idx = idx - 1, max = size, cached = 1,
+            chat = m.chat, id = m.id, idx = idx - 1, max = size, color = color and 1 or nil, cached = 1,
         }, path, 5)
         if not ok then return nil end
     end
@@ -261,12 +273,14 @@ function ChatView:buildDay(ts)
     }
 end
 
+--- Returns the message's widget and the list of photo widgets inside it.
 function ChatView:buildBubble(m)
     local bg = m.from_me and Blitbuffer.gray(0.12) or Blitbuffer.COLOR_WHITE
     local max_w = math.floor(self.width * 0.80)
     local pad = Size.padding.default + Size.padding.small
     local inner_max = max_w - 2 * pad - 2 * Size.border.thin
     local parts = {}
+    local photos = {}
     local natural = 0 -- widest content, for shrink-to-fit
     local function add(w, grow)
         table.insert(parts, w)
@@ -310,6 +324,7 @@ function ChatView:buildBubble(m)
             local thumb = self:thumbnail(m, i, inner_max)
             if thumb then
                 add(thumb)
+                table.insert(photos, thumb)
             else
                 add(TextBoxWidget:new{ bgcolor = bg, text = self:mediaLine(md, m, i), face = self.small_face, width = inner_max, bold = true })
             end
@@ -391,7 +406,7 @@ function ChatView:buildBubble(m)
     else
         holder = LeftContainer:new{ dimen = Geom:new{ w = row_w, h = bsize.h }, bubble }
     end
-    return HorizontalGroup:new{ HorizontalSpan:new{ width = margin }, holder }
+    return HorizontalGroup:new{ HorizontalSpan:new{ width = margin }, holder }, photos
 end
 
 function ChatView:widgetFor(i)
@@ -404,11 +419,11 @@ function ChatView:widgetFor(i)
     if not prev or not Format.sameDay(prev.ts, m.ts) then
         table.insert(items, self:buildDay(m.ts))
     end
-    local w
+    local w, photos
     if m.kind == "system" or m.kind == "call" then
         w = self:buildSystem(m)
     else
-        w = self:buildBubble(m)
+        w, photos = self:buildBubble(m)
     end
     local day_h = items[1] and items[1]:getSize().h or 0
     table.insert(items, w)
@@ -416,7 +431,7 @@ function ChatView:widgetFor(i)
     -- a little air between bubbles; more when the sender changes
     local gap = Size.padding.small
     if prev and prev.sender ~= m.sender then gap = Size.padding.default end
-    c = { widget = group, h = group:getSize().h + gap, gap = gap, day_h = day_h, msg = m }
+    c = { widget = group, h = group:getSize().h + gap, gap = gap, day_h = day_h, msg = m, photos = photos or {} }
     self.wcache[key] = c
     return c
 end
@@ -472,6 +487,8 @@ function ChatView:build()
     local body_h = self.height - th - fh
     self.body_dimen = Geom:new{ x = 0, y = th, w = self.width, h = body_h }
     local page = self:layoutPage(body_h)
+    -- so that KOReader's own full refreshes (e.g. a diagonal swipe) use color too
+    self.dithered = #self.page_photos > 0 and needsColorRefresh() or nil
     -- footer depends on whether there's more above/below: rebuild it now
     footer = self:buildFooter()
     self[1] = FrameContainer:new{
@@ -539,7 +556,9 @@ function ChatView:layoutPage(body_h)
     local y = self.body_dimen.y + body_h - used - Size.padding.default
     if #self.msgs == 0 then y = self.body_dimen.y + banner_h end
     self.hits = {}
+    self.page_photos = {}
     for _, c in ipairs(stack) do
+        for _, photo in ipairs(c.photos) do table.insert(self.page_photos, photo) end
         table.insert(self.hits, { y0 = y + c.day_h, y1 = y + c.h, msg = c.msg })
         y = y + c.h
         table.insert(vg, c.widget)
@@ -583,10 +602,36 @@ function ChatView:buildFooter()
     }
 end
 
-function ChatView:render(mode)
+--- Rebuilds and repaints. With bars_only, nothing between the title bar and the
+-- footer has changed, so photos in color don't need to be refreshed (they'd blink).
+function ChatView:render(mode, bars_only)
     if self.closed then return end
     self:build()
-    UIManager:setDirty(self, mode or "ui")
+    self.keep_photos = bars_only and self.dithered
+    if self.keep_photos then
+        local body = self.body_dimen
+        local body_end = body.y + body.h
+        UIManager:setDirty(self, mode or "ui", Geom:new{ x = 0, y = 0, w = self.width, h = body.y })
+        UIManager:setDirty(self, mode or "ui", Geom:new{ x = 0, y = body_end, w = self.width, h = self.height - body_end })
+    else
+        UIManager:setDirty(self, mode or "ui")
+    end
+end
+
+function ChatView:paintTo(bb, x, y)
+    InputContainer.paintTo(self, bb, x, y)
+    -- "ui" refreshes are black and white on Kaleido screens, whoever asked for them
+    -- (us, or a dialog closing on top of us): refresh the photos in color.
+    if self.dithered and not self.keep_photos then
+        for _, photo in ipairs(self.page_photos) do
+            UIManager:setDirty(nil, function()
+                -- Not plain "partial": every few refreshes KOReader turns those into
+                -- "flashui", which is black and white for small areas.
+                return "[partial]", photo.dimen, true
+            end)
+        end
+    end
+    self.keep_photos = nil
 end
 
 function ChatView:atBottom()
@@ -854,6 +899,7 @@ function ChatView:openMedia(m, idx)
         dest = dir .. "/photo.jpg"
         ok, err = Client.download("/media", {
             chat = m.chat, id = m.id, idx = idx - 1, max = math.max(Screen:getWidth(), Screen:getHeight()),
+            color = wantColor() and 1 or nil,
         }, dest, 180)
     else
         dest = self.plugin:downloadPath(md, m)
@@ -1000,12 +1046,15 @@ function ChatView:remove(id)
     self:index()
 end
 
-function ChatView:scheduleRender()
+function ChatView:scheduleRender(bars_only)
+    if not bars_only then self._render_body = true end
     if self._render_pending then return end
     self._render_pending = true
     UIManager:scheduleIn(0.3, function()
+        local body = self._render_body
         self._render_pending = false
-        self:render("ui")
+        self._render_body = false
+        self:render("ui", not body)
     end)
 end
 
@@ -1054,12 +1103,12 @@ function ChatView:onSignalEvent(ev)
         end
         if name ~= self.typing then
             self.typing = name
-            self:scheduleRender()
+            self:scheduleRender(true)
             if name then
                 UIManager:unschedule(self._typing_off)
                 self._typing_off = self._typing_off or function()
                     self.typing = nil
-                    self:scheduleRender()
+                    self:scheduleRender(true)
                 end
                 UIManager:scheduleIn(15, self._typing_off)
             end
@@ -1076,7 +1125,7 @@ function ChatView:onSignalEvent(ev)
         end
         self:scheduleRender()
     elseif ev.type == "status" then
-        self:scheduleRender()
+        self:scheduleRender(true)
     end
 end
 

@@ -291,7 +291,7 @@ func (s *server) routes() http.Handler {
 	})
 	h("/media", func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
-		data, mime, err := a.Media(r.Context(), q.Get("chat"), q.Get("id"), int(qint(r, "idx", 0)), int(qint(r, "max", 0)), q.Get("cached") == "1")
+		data, mime, err := a.Media(r.Context(), q.Get("chat"), q.Get("id"), int(qint(r, "idx", 0)), int(qint(r, "max", 0)), q.Get("color") == "1", q.Get("cached") == "1")
 		if errors.Is(err, errNotReady) {
 			fail(w, http.StatusAccepted, err)
 			return

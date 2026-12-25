@@ -413,7 +413,9 @@ function ChatList:openChat(c)
         self:reload("ui")
     end
     self.child = view
-    UIManager:show(view)
+    -- explicit mode: the view may queue refreshes for its photos, and KOReader only
+    -- falls back to refreshing the whole screen when nothing at all is queued
+    UIManager:show(view, "partial")
 end
 
 function ChatList:openChatById(chat_id)
