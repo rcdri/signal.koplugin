@@ -6,6 +6,7 @@ notifications. Screens register as listeners to get live updates.
 ]]
 
 local DataStorage = require("datastorage")
+local Device = require("device")
 local LuaSettings = require("luasettings")
 local UIManager = require("ui/uimanager")
 local ffi = require("ffi")
@@ -67,6 +68,28 @@ function Core:version()
         self._version = ok and meta.version or "dev"
     end
     return self._version
+end
+
+--- Ask for photos in color, and use color? Follows KOReader's own color rendering setting.
+function Core:wantColor()
+    return Device.screen:isColorEnabled()
+end
+
+--- Kaleido e-ink (Kindle Colorsoft, color Kobos) only shows color when a refresh asks for it.
+function Core:needsColorRefresh()
+    return self:wantColor() and Device.hasKaleidoWfm ~= nil and Device:hasKaleidoWfm()
+end
+
+--- For a widget that was just painted: refreshes what's in color on it. "ui"
+-- refreshes, whoever asked for them, are black and white on Kaleido screens.
+function Core:refreshColored(widgets)
+    for _, widget in ipairs(widgets) do
+        UIManager:setDirty(nil, function()
+            -- Not plain "partial": every few refreshes KOReader turns those into
+            -- "flashui", which is black and white for small areas.
+            return "[partial]", widget.dimen, true
+        end)
+    end
 end
 
 --- The reactions offered first.
@@ -411,7 +434,10 @@ function Core:notify(evs)
             text = T(_("Signal: new message from %1"), who)
         end
     end
-    UIManager:show(Notification:new{ text = text, timeout = 4 })
+    local Emoji = require("sig_emoji")
+    local note = Notification:new{ text = Emoji.plain(text), timeout = 4 }
+    Emoji.decorate(note, text)
+    UIManager:show(note)
 end
 
 return Core

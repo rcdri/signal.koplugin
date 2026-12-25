@@ -5,7 +5,6 @@ Chat list: chats with previews and unread counts, a page at a time.
 ]]
 
 local Blitbuffer = require("ffi/blitbuffer")
-local ButtonDialog = require("ui/widget/buttondialog")
 local ButtonTable = require("ui/widget/buttontable")
 local ConfirmBox = require("ui/widget/confirmbox")
 local Device = require("device")
@@ -32,6 +31,7 @@ local VerticalGroup = require("ui/widget/verticalgroup")
 local VerticalSpan = require("ui/widget/verticalspan")
 local Client = require("sig_client")
 local Core = require("sig_core")
+local Emoji = require("sig_emoji")
 local Format = require("sig_format")
 local _ = require("gettext")
 local T = require("ffi/util").template
@@ -75,7 +75,7 @@ function ChatList:init()
 end
 
 function ChatList:show()
-    UIManager:show(self)
+    UIManager:show(self, "partial") -- explicit: see openChat
 end
 
 -- Data -----------------------------------------------------------------------------
@@ -160,9 +160,12 @@ function ChatList:build()
     footer = self:buildFooter(chats)
     local rows = VerticalGroup:new{ align = "left" }
     self.row_items = {}
+    self.page_colored = {}
     local first = (self.page - 1) * self.per_page + 1
     for i = first, math.min(#chats, first + self.per_page - 1) do
-        table.insert(rows, self:buildRow(chats[i]))
+        local row, has_emoji = self:buildRow(chats[i])
+        table.insert(rows, row)
+        if has_emoji then table.insert(self.page_colored, row) end
         table.insert(self.row_items, chats[i])
     end
     if #chats == 0 then
@@ -191,6 +194,8 @@ function ChatList:build()
             },
         })
     end
+    self.built_night_mode = Screen.night_mode
+    self.dithered = #self.page_colored > 0 and Core:needsColorRefresh() or nil
     local list_area = FrameContainer:new{
         bordersize = 0,
         padding = 0,
@@ -225,12 +230,12 @@ function ChatList:buildRow(c)
     local unread = (c.unread or 0) > 0
     local name = c.name or "?"
     if c.pinned then name = "★ " .. name end
-    local name_w = TextWidget:new{
+    local name_w, name_emoji = Emoji.new(TextWidget, {
         text = name,
         face = self.name_face,
         bold = unread,
         max_width = left_w,
-    }
+    })
     local preview = c.preview or ""
     if c.preview_mine and preview ~= "" then
         preview = _("You: ") .. preview
@@ -238,12 +243,12 @@ function ChatList:buildRow(c)
         preview = c.preview_from .. ": " .. preview
     end
     if c.request then preview = _("Message request") .. " · " .. preview end
-    local preview_w = TextWidget:new{
-        text = Format.oneLine(preview, 200),
+    local preview_w, preview_emoji = Emoji.new(TextWidget, {
+        text = Format.oneLine(preview, 300),
         face = self.preview_face,
         fgcolor = unread and Blitbuffer.COLOR_BLACK or Blitbuffer.COLOR_DARK_GRAY,
         max_width = left_w,
-    }
+    })
     local time_w = TextWidget:new{
         text = Format.listTime(c.last_ts),
         face = self.small_face,
@@ -288,13 +293,23 @@ function ChatList:buildRow(c)
         LeftContainer:new{ dimen = Geom:new{ w = left_w, h = row_inner_h }, left },
         RightContainer:new{ dimen = Geom:new{ w = inner_w, h = row_inner_h }, right },
     }
-    return VerticalGroup:new{
-        HorizontalGroup:new{ HorizontalSpan:new{ width = pad }, row, HorizontalSpan:new{ width = pad } },
-        LineWidget:new{
-            dimen = Geom:new{ w = self.width, h = Size.line.thin },
-            background = Blitbuffer.COLOR_LIGHT_GRAY,
+    return FrameContainer:new{ -- (it knows where it was painted)
+        bordersize = 0,
+        padding = 0,
+        VerticalGroup:new{
+            HorizontalGroup:new{ HorizontalSpan:new{ width = pad }, row, HorizontalSpan:new{ width = pad } },
+            LineWidget:new{
+                dimen = Geom:new{ w = self.width, h = Size.line.thin },
+                background = Blitbuffer.COLOR_LIGHT_GRAY,
+            },
         },
-    }
+    }, name_emoji or preview_emoji
+end
+
+function ChatList:paintTo(bb, x, y)
+    if Screen.night_mode ~= self.built_night_mode then self:build() end -- pictures are drawn for one mode
+    InputContainer.paintTo(self, bb, x, y)
+    if self.dithered then Core:refreshColored(self.page_colored) end
 end
 
 function ChatList:buildFooter(chats)
@@ -464,12 +479,11 @@ function ChatList:chatOptions(c)
             end,
         } },
     }
-    dialog = ButtonDialog:new{
+    dialog = Emoji.showDialog{
         title = c.name,
         title_align = "center",
         buttons = buttons,
     }
-    UIManager:show(dialog)
 end
 
 function ChatList:search()
@@ -508,7 +522,7 @@ function ChatList:showArchived()
         self:reload("ui")
     end
     self.child = list
-    UIManager:show(list)
+    list:show()
 end
 
 function ChatList:newChat()

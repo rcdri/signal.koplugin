@@ -315,6 +315,13 @@ function Signal:menuItems()
             callback = function() Core:set("show_photos", not Core:get("show_photos", true)) end,
         },
         {
+            text = _("Show emoji as pictures"),
+            help_text = _("When off, emoji appear as names, like :heart:."),
+            enabled_func = function() return require("sig_emoji").available() end,
+            checked_func = function() return Core:get("emoji_pictures", true) end,
+            callback = function() Core:set("emoji_pictures", not Core:get("emoji_pictures", true)) end,
+        },
+        {
             text_func = function() return T(_("Text size: %1"), Core:get("font_size", 19)) end,
             keep_menu_open = true,
             callback = function(touchmenu_instance)
@@ -507,6 +514,7 @@ function Signal:showSettingsDialog(list)
         return function()
             Core:set(key, not Core:get(key, default))
             UIManager:close(dialog)
+            if list then list:refresh("ui") end
             self:showSettingsDialog(list)
         end
     end
@@ -520,6 +528,7 @@ function Signal:showSettingsDialog(list)
             { { text = mark("background", true) .. _("Stay connected while reading"), align = "left", callback = toggle("background", true) } },
             { { text = mark("notifications", true) .. _("Notifications"), align = "left", callback = toggle("notifications", true) } },
             { { text = mark("show_photos", true) .. _("Show photos in chats"), align = "left", callback = toggle("show_photos", true) } },
+            { { text = mark("emoji_pictures", true) .. _("Show emoji as pictures"), align = "left", callback = toggle("emoji_pictures", true) } },
             { { text = _("Quick reactions"), callback = function() UIManager:close(dialog) self:reactionsDialog() end } },
             { { text = _("Check for updates"), callback = function() UIManager:close(dialog) require("sig_update").check(self) end } },
             { { text = _("Helper log"), callback = function() UIManager:close(dialog) self:showLog() end } },
@@ -534,7 +543,6 @@ end
 
 --- The ⋮ menu inside a chat.
 function Signal:chatMenu(view)
-    local ButtonDialog = require("ui/widget/buttondialog")
     local c = view.chat
     local dialog
     local function flag(name, value)
@@ -543,7 +551,7 @@ function Signal:chatMenu(view)
         view:refreshChatInfo()
         view:render("ui")
     end
-    dialog = ButtonDialog:new{
+    dialog = require("sig_emoji").showDialog{
         title = c.name,
         title_align = "center",
         buttons = {
@@ -570,7 +578,6 @@ function Signal:chatMenu(view)
             end } },
         },
     }
-    UIManager:show(dialog)
 end
 
 -- System events --------------------------------------------------------------------

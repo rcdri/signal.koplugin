@@ -26,6 +26,8 @@ env:
   # mautrix-signal (signalmeow) and, through its submodule, libsignal.
   # helper/patches/ must apply to this commit.
   MAUTRIX_REF: 11ede28800d50d1d4c5a2adaccf561609da576fb
+  # Google's emoji images, packed by helper/tools/build_emoji_pack.py.
+  NOTO_EMOJI_REF: 3f09871afd5de7289104b2feb6192f5c196af32a
   RUST_TARGET: armv7-unknown-linux-musleabihf
   ZIG_VERSION: 0.17.1
   CARGO_ZIGBUILD_VERSION: 0.24.1
@@ -131,11 +133,32 @@ jobs:
           file "$OUT"
           "$QEMU" "$OUT" -version
 
+      - name: Check out the emoji images
+        uses: actions/checkout@v7
+        with:
+          repository: googlefonts/noto-emoji
+          ref: ${{ env.NOTO_EMOJI_REF }}
+          path: noto-emoji
+          filter: blob:none
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /2D/png/128/
+            /3D/png/128/emoji_u1f1*
+            /3D/png/128/emoji_u1f3f4*
+            /LICENSE
+
+      - name: Pack the emoji images
+        run: |
+          sudo apt-get install -y -q pngquant
+          pip install "pillow==13.0.0"
+          python3 helper/tools/build_emoji_pack.py noto-emoji emoji
+
       - name: Package the plugin
         env:
           VERSION: ${{ inputs.version }}
         run: |
           mkdir -p dist/signal.koplugin/bin
+          cp -r emoji dist/signal.koplugin/
           cp _meta.lua main.lua sig_*.lua README.md LICENSE dist/signal.koplugin/
           sed -i "s/version = \"dev\"/version = \"$VERSION\"/" dist/signal.koplugin/_meta.lua
           grep -q "version = \"$VERSION\"" dist/signal.koplugin/_meta.lua

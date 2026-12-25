@@ -42,9 +42,9 @@ The device name shown on the phone is "Kindle (KOReader)"; change it in
   folder (books and documents can be opened straight away). Hold any message
   for **Reply**, **React**, **Copy text**, **Edit** (your own, within 24 h),
   **Delete** (on the Kindle, or for everyone) and **Details**.
-- **Writing**: *Write* opens the keyboard. Kindle fonts can't draw emoji, so
-  they appear as names like `:thumbsup:`; typing `:name:` sends the real emoji
-  (the ☺ button inserts common ones).
+- **Emoji** are shown as pictures (as names, like `:thumbsup:`, if you turn that
+  off in the settings). To write one, type its `:name:` or use the ☺ button; it's
+  sent as the real emoji.
 - **Delivery ticks**: ◷ sending, ✓ sent, ✓✓ delivered, ✓✓ read, ⚠ not sent
   (tap to retry).
 - **Notifications** appear briefly while you read. Muted chats stay quiet.
@@ -68,6 +68,7 @@ The device name shown on the phone is "Kindle (KOReader)"; change it in
 | Notifications / message text | Pop‑ups, and whether they show the message text. |
 | Show photos in chats | Downloads photos (up to 8 MB) and shows them inline, in color on color screens. |
 | Text size | Message text size. |
+| Show emoji as pictures | On by default. |
 | Quick reactions | The reactions offered first when you react to a message (up to 12, by emoji name). |
 | Check for updates | Installs the latest release from GitHub and restarts KOReader. Your link and messages are kept. |
 | Advanced | Helper log, restart, reconnect, device name, helper on another computer. |
@@ -109,6 +110,10 @@ The Kindle then only needs Wi‑Fi while Signal is open.
 ## License
 
 AGPL-3.0, like KOReader, signalmeow (mautrix-signal) and libsignal.
+
+The emoji pictures are Google's [Noto Emoji](https://github.com/googlefonts/noto-emoji),
+under the SIL Open Font License (in `emoji/LICENSE`); its flags are in the public
+domain.
 
 ## Building and releasing
 

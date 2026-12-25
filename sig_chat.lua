@@ -6,7 +6,6 @@ bottom), with replies, reactions, photos, files and sending.
 ]]
 
 local Blitbuffer = require("ffi/blitbuffer")
-local ButtonDialog = require("ui/widget/buttondialog")
 local ButtonTable = require("ui/widget/buttontable")
 local CenterContainer = require("ui/widget/container/centercontainer")
 local ConfirmBox = require("ui/widget/confirmbox")
@@ -35,6 +34,7 @@ local VerticalSpan = require("ui/widget/verticalspan")
 local util = require("util")
 local Client = require("sig_client")
 local Core = require("sig_core")
+local Emoji = require("sig_emoji")
 local Format = require("sig_format")
 local _ = require("gettext")
 local T = require("ffi/util").template
@@ -51,23 +51,13 @@ local ChatView = InputContainer:extend{
 local PAGE_SIZE = 50
 local MAX_TEXT = 1500 -- longer messages get "Read more"
 
---- Ask the helper for color photos? Follows KOReader's own color rendering setting.
-local function wantColor()
-    return Screen:isColorEnabled()
-end
-
---- Kaleido e-ink (Kindle Colorsoft, color Kobos) only shows color when a refresh asks for it.
-local function needsColorRefresh()
-    return wantColor() and Device.hasKaleidoWfm ~= nil and Device:hasKaleidoWfm()
-end
-
 local SIGNAL_BLUE = Blitbuffer.colorFromString("#2C6BED")
 
 --- Bubble colors: background, text, less important text.
 local function bubbleColors(from_me)
     if not from_me then
         return Blitbuffer.COLOR_WHITE, Blitbuffer.COLOR_BLACK, Blitbuffer.COLOR_DARK_GRAY
-    elseif not wantColor() then
+    elseif not Core:wantColor() then
         return Blitbuffer.gray(0.12), Blitbuffer.COLOR_BLACK, Blitbuffer.COLOR_DARK_GRAY
     elseif Screen.night_mode then -- the whole screen gets inverted: this ends up like below
         return SIGNAL_BLUE:invert(), Blitbuffer.COLOR_BLACK, Blitbuffer.COLOR_GRAY_1
@@ -86,6 +76,7 @@ function ChatView:init()
     self.dimen = Geom:new{ x = 0, y = 0, w = self.width, h = self.height }
     local fs = Core:get("font_size", 19)
     self.text_face = Font:getFace("cfont", fs)
+    self.emoji_face = Font:getFace("cfont", fs * 2)
     self.name_face = Font:getFace("cfont", fs - 3)
     self.small_face = Font:getFace("cfont", math.max(12, fs - 5))
     self.sep_face = Font:getFace("cfont", math.max(12, fs - 4))
@@ -224,7 +215,7 @@ function ChatView:thumbnail(m, idx, max_w)
     local size = md.kind == "sticker" and math.floor(max_w * 0.45) or max_w
     local dir = Core.data_dir .. "/thumbs"
     util.makePath(dir)
-    local color = wantColor()
+    local color = Core:wantColor()
     local name = m.id:gsub("[^%w]", "_")
     local path = string.format("%s/%s-%d-%d%s.jpg", dir, name, idx, size, color and "-color" or "")
     if not util.fileExists(path) then
@@ -290,12 +281,19 @@ end
 --- Returns the message's widget and the list of widgets in color inside it.
 function ChatView:buildBubble(m)
     local bg, fg, dim = bubbleColors(m.from_me)
-    local blue = m.from_me and wantColor()
+    local blue = m.from_me and Core:wantColor()
     local max_w = math.floor(self.width * 0.80)
     local pad = Size.padding.default + Size.padding.small
     local inner_max = max_w - 2 * pad - 2 * Size.border.thin
     local parts = {}
     local colored = {}
+    local has_emoji = false
+    --- A TextWidget or TextBoxWidget with emoji drawn
+    local function rich(class, options)
+        local w, any = Emoji.new(class, options)
+        has_emoji = has_emoji or any
+        return w
+    end
     local natural = 0 -- widest content, for shrink-to-fit
     local function add(w, grow)
         table.insert(parts, w)
@@ -303,22 +301,22 @@ function ChatView:buildBubble(m)
         if grow ~= false and sw > natural then natural = sw end
     end
     if self:isGroup() and not m.from_me and m.sender_name then
-        add(TextWidget:new{ text = m.sender_name, face = self.name_face, bold = true, max_width = inner_max })
+        add(rich(TextWidget, { text = m.sender_name, face = self.name_face, bold = true, max_width = inner_max }))
     end
     if m.reply then
-        local rtext = Format.oneLine(m.reply.text or "", 140)
+        local rtext = Format.oneLine(m.reply.text or "", 300)
         local who = m.reply.sender_name or (m.reply.id == "" and _("Story") or "")
         local qbox = VerticalGroup:new{
             align = "left",
-            TextWidget:new{ text = who, face = self.small_face, fgcolor = fg, bold = true, max_width = inner_max - Size.padding.large },
-            TextBoxWidget:new{ bgcolor = bg,
+            rich(TextWidget, { text = who, face = self.small_face, fgcolor = fg, bold = true, max_width = inner_max - Size.padding.large }),
+            rich(TextBoxWidget, { bgcolor = bg,
                 text = rtext ~= "" and rtext or "…",
                 face = self.small_face,
                 width = inner_max - Size.padding.large * 2,
                 height = self.small_face.size * 2.8,
                 height_overflow_show_ellipsis = true,
                 fgcolor = dim,
-            },
+            }),
         }
         local qh = qbox:getSize().h
         add(HorizontalGroup:new{
@@ -352,21 +350,25 @@ function ChatView:buildBubble(m)
                 text = text:sub(1, MAX_TEXT):gsub("[\128-\191]*$", ""):gsub("[\192-\255]$", "") .. "…"
                 truncated = true
             end
+            -- nothing but a few emoji: bigger, like in Signal
+            local face = self.text_face
+            local parsed = Emoji.parse(text)
+            if parsed and parsed.only and parsed.count <= 5 then face = self.emoji_face end
             -- short single lines: bubble shrinks to the text
-            local single = not text:find("\n") and TextWidget:new{ text = text, face = self.text_face, fgcolor = fg }
+            local single = not text:find("\n") and rich(TextWidget, { text = text, face = face, fgcolor = fg })
             if single and single:getSize().w <= inner_max then
                 add(single)
             else
                 if single then single:free() end
                 -- keep every bubble well inside one screen
                 local max_text_h = math.floor(self.height * 0.5) - (m.media and #m.media > 0 and math.floor(self.height * 0.25) or 0)
-                local tb = TextBoxWidget:new{ bgcolor = bg, fgcolor = fg, text = text, face = self.text_face, width = inner_max }
+                local tb = rich(TextBoxWidget, { bgcolor = bg, fgcolor = fg, text = text, face = face, width = inner_max })
                 if tb:getSize().h > max_text_h then
                     tb:free()
-                    tb = TextBoxWidget:new{
-                        bgcolor = bg, fgcolor = fg, text = text, face = self.text_face, width = inner_max,
+                    tb = rich(TextBoxWidget, {
+                        bgcolor = bg, fgcolor = fg, text = text, face = face, width = inner_max,
                         height = max_text_h, height_overflow_show_ellipsis = true,
-                    }
+                    })
                     truncated = true
                 end
                 add(tb)
@@ -381,10 +383,10 @@ function ChatView:buildBubble(m)
         add(VerticalSpan:new{ width = Size.padding.small }, false)
         -- as wide as its text: a TextBoxWidget always takes its full width, and would stretch the bubble
         local text = emoji_count_line(m.reactions)
-        local line = TextWidget:new{ text = text, face = self.small_face, fgcolor = fg, bold = true }
+        local line = rich(TextWidget, { text = text, face = self.name_face, fgcolor = fg, bold = true })
         if line:getSize().w > inner_max then
             line:free()
-            line = TextBoxWidget:new{ bgcolor = bg, fgcolor = fg, text = text, face = self.small_face, width = inner_max, bold = true }
+            line = rich(TextBoxWidget, { bgcolor = bg, fgcolor = fg, text = text, face = self.name_face, width = inner_max, bold = true })
         end
         add(line)
     end
@@ -419,7 +421,7 @@ function ChatView:buildBubble(m)
         background = bg,
         vg,
     }
-    if blue then colored = { bubble } end -- photos are inside it
+    if blue or has_emoji then colored = { bubble } end -- photos are inside it
     local bsize = bubble:getSize()
     local margin = Size.padding.large
     local row_w = self.width - 2 * margin
@@ -499,21 +501,23 @@ function ChatView:build()
         width = self.width,
         fullscreen = true,
         with_bottom_line = true,
-        title = self.chat.name or "",
-        subtitle = self:subtitle(),
+        title = Emoji.plain(self.chat.name or ""),
+        subtitle = Emoji.plain(self:subtitle()),
         left_icon = "chevron.left",
         left_icon_tap_callback = function() self:onClose() end,
         right_icon = "appbar.menu",
         right_icon_tap_callback = function() self:chatMenu() end,
         show_parent = self,
     }
+    Emoji.decorate({ self.title_bar.title_widget }, self.chat.name)
+    Emoji.decorate({ self.title_bar.subtitle_widget }, self:subtitle())
     local footer = self:buildFooter()
     local th, fh = self.title_bar:getSize().h, footer:getSize().h
     local body_h = self.height - th - fh
     self.body_dimen = Geom:new{ x = 0, y = th, w = self.width, h = body_h }
     local page = self:layoutPage(body_h)
     -- so that KOReader's own full refreshes (e.g. a diagonal swipe) use color too
-    self.dithered = #self.page_colored > 0 and needsColorRefresh() or nil
+    self.dithered = #self.page_colored > 0 and Core:needsColorRefresh() or nil
     -- footer depends on whether there's more above/below: rebuild it now
     footer = self:buildFooter()
     self[1] = FrameContainer:new{
@@ -648,17 +652,7 @@ end
 function ChatView:paintTo(bb, x, y)
     if Screen.night_mode ~= self.built_night_mode then self:build() end
     InputContainer.paintTo(self, bb, x, y)
-    -- "ui" refreshes are black and white on Kaleido screens, whoever asked for them
-    -- (us, or a dialog closing on top of us): refresh photos and blue bubbles in color.
-    if self.dithered and not self.keep_colored then
-        for _, widget in ipairs(self.page_colored) do
-            UIManager:setDirty(nil, function()
-                -- Not plain "partial": every few refreshes KOReader turns those into
-                -- "flashui", which is black and white for small areas.
-                return "[partial]", widget.dimen, true
-            end)
-        end
-    end
+    if self.dithered and not self.keep_colored then Core:refreshColored(self.page_colored) end
     self.keep_colored = nil
 end
 
@@ -795,12 +789,11 @@ function ChatView:messageActions(m)
     end
     table.insert(buttons, { { text = _("Delete…"), callback = function() close() self:deleteDialog(m) end } })
     table.insert(buttons, { { text = _("Details"), callback = function() close() self:details(m) end } })
-    dialog = ButtonDialog:new{
-        title = Format.oneLine(Format.preview(m), 120),
+    dialog = Emoji.showDialog{
+        title = Format.oneLine(Format.preview(m), 200),
         title_align = "center",
         buttons = buttons,
     }
-    UIManager:show(dialog)
 end
 
 function ChatView:details(m)
@@ -871,8 +864,7 @@ function ChatView:reactDialog(m)
     if mine then
         table.insert(buttons, { { text = _("Remove my reaction"), callback = function() react(mine) end } })
     end
-    dialog = ButtonDialog:new{ title = _("React"), title_align = "center", buttons = buttons }
-    UIManager:show(dialog)
+    dialog = Emoji.showDialog{ title = _("React"), title_align = "center", buttons = buttons }
 end
 
 function ChatView:deleteDialog(m)
@@ -897,8 +889,7 @@ function ChatView:deleteDialog(m)
         end } })
     end
     table.insert(buttons, { { text = _("Cancel"), callback = function() UIManager:close(dialog) end } })
-    dialog = ButtonDialog:new{ title = _("Delete message"), title_align = "center", buttons = buttons }
-    UIManager:show(dialog)
+    dialog = Emoji.showDialog{ title = _("Delete message"), title_align = "center", buttons = buttons }
 end
 
 function ChatView:retry(m)
@@ -929,7 +920,7 @@ function ChatView:openMedia(m, idx)
         dest = dir .. "/photo.jpg"
         ok, err = Client.download("/media", {
             chat = m.chat, id = m.id, idx = idx - 1, max = math.max(Screen:getWidth(), Screen:getHeight()),
-            color = wantColor() and 1 or nil,
+            color = Core:wantColor() and 1 or nil,
         }, dest, 180)
     else
         dest = self.plugin:downloadPath(md, m)
@@ -1029,12 +1020,11 @@ function ChatView:emojiPicker(input)
         end
     end
     if #row > 0 then table.insert(rows, row) end
-    picker = ButtonDialog:new{
+    picker = Emoji.showDialog{
         title = _("Emoji are written as :names: and sent as real emoji."),
         title_align = "center",
         buttons = rows,
     }
-    UIManager:show(picker)
 end
 
 function ChatView:send(text, reply)
