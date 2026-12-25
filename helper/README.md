@@ -63,6 +63,7 @@ All responses are JSON. Send `X-Emoji: names` to get emoji as `:names:`;
 | `POST /send {chat, text, reply_to?, retry_id?}` | Returns the pending message at once; delivery comes as events. |
 | `POST /edit {chat,id,text}`, `/delete {chat,id,for_everyone}`, `/react {chat,id,emoji}` | Reacting with your current emoji removes it. |
 | `POST /read {chat}` | Read receipts (if enabled on the account) and sync to the phone. |
+| `POST /typing {chat, typing}` | Typing notification (if enabled on the account). Send it again every 10 s while typing. |
 | `POST /chat-flag {chat, pinned?, muted?, archived?}`, `/clear-chat {chat}` | Local only. |
 | `POST /open {chat}`, `POST /lookup {phone \| username}`, `GET /contacts` | Start chats. |
 | `GET /media?chat=&id=&idx=[&max=PX][&color=1][&cached=1]` | Attachment bytes. `max` scales images to JPEG, grayscale unless `color=1`; `cached=1` answers 202 and downloads in the background (then a `media` event). |

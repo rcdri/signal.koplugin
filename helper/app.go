@@ -1465,6 +1465,33 @@ func (a *App) MarkRead(chat string) error {
 	})
 }
 
+// Typing tells the people in a chat that the user is typing, or stopped. It's
+// only a hint: when it can't go out right now, it's dropped.
+func (a *App) Typing(ctx context.Context, chat string, typing bool) {
+	cli := a.client()
+	if cli == nil || a.Status().State != "connected" || a.chatKind(chat) == "self" {
+		return
+	}
+	if ar := cli.Store.AccountRecord; ar != nil && !ar.GetTypingIndicators() {
+		return // turned off in Signal's privacy settings
+	}
+	// Signal doesn't tell strangers either: wait until there are messages
+	if c, _ := a.st.GetChat(ctx, chat); c == nil || c.LastTS == 0 || c.ReadOnly {
+		return
+	}
+	asked := time.Now()
+	_ = a.enqueue(func() {
+		if time.Since(asked) > 5*time.Second {
+			return
+		}
+		sctx, cancel := context.WithTimeout(a.ctx, 10*time.Second)
+		defer cancel()
+		if err := a.deliver(sctx, chat, signalmeow.TypingMessage(typing)); err != nil {
+			a.log.Debug().Err(err).Msg("Typing notification not sent")
+		}
+	})
+}
+
 func (a *App) SetChatFlags(ctx context.Context, b reqBody) error {
 	chat := b.str("chat")
 	for _, k := range []string{"pinned", "muted", "archived"} {

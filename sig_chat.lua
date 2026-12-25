@@ -61,6 +61,20 @@ local function needsColorRefresh()
     return wantColor() and Device.hasKaleidoWfm ~= nil and Device:hasKaleidoWfm()
 end
 
+local SIGNAL_BLUE = Blitbuffer.colorFromString("#2C6BED")
+
+--- Bubble colors: background, text, less important text.
+local function bubbleColors(from_me)
+    if not from_me then
+        return Blitbuffer.COLOR_WHITE, Blitbuffer.COLOR_BLACK, Blitbuffer.COLOR_DARK_GRAY
+    elseif not wantColor() then
+        return Blitbuffer.gray(0.12), Blitbuffer.COLOR_BLACK, Blitbuffer.COLOR_DARK_GRAY
+    elseif Screen.night_mode then -- the whole screen gets inverted: this ends up like below
+        return SIGNAL_BLUE:invert(), Blitbuffer.COLOR_BLACK, Blitbuffer.COLOR_GRAY_1
+    end
+    return SIGNAL_BLUE, Blitbuffer.COLOR_WHITE, Blitbuffer.COLOR_GRAY_E
+end
+
 -- Signal's default reactions, as the helper names them.
 ChatView.REACTIONS = { ":heart:", ":thumbsup:", ":thumbsdown:", ":joy:", ":open_mouth:", ":cry:" }
 ChatView.QUICK_EMOJI = {
@@ -275,14 +289,15 @@ function ChatView:buildDay(ts)
     }
 end
 
---- Returns the message's widget and the list of photo widgets inside it.
+--- Returns the message's widget and the list of widgets in color inside it.
 function ChatView:buildBubble(m)
-    local bg = m.from_me and Blitbuffer.gray(0.12) or Blitbuffer.COLOR_WHITE
+    local bg, fg, dim = bubbleColors(m.from_me)
+    local blue = m.from_me and wantColor()
     local max_w = math.floor(self.width * 0.80)
     local pad = Size.padding.default + Size.padding.small
     local inner_max = max_w - 2 * pad - 2 * Size.border.thin
     local parts = {}
-    local photos = {}
+    local colored = {}
     local natural = 0 -- widest content, for shrink-to-fit
     local function add(w, grow)
         table.insert(parts, w)
@@ -297,20 +312,20 @@ function ChatView:buildBubble(m)
         local who = m.reply.sender_name or (m.reply.id == "" and _("Story") or "")
         local qbox = VerticalGroup:new{
             align = "left",
-            TextWidget:new{ text = who, face = self.small_face, bold = true, max_width = inner_max - Size.padding.large },
+            TextWidget:new{ text = who, face = self.small_face, fgcolor = fg, bold = true, max_width = inner_max - Size.padding.large },
             TextBoxWidget:new{ bgcolor = bg,
                 text = rtext ~= "" and rtext or "…",
                 face = self.small_face,
                 width = inner_max - Size.padding.large * 2,
                 height = self.small_face.size * 2.8,
                 height_overflow_show_ellipsis = true,
-                fgcolor = Blitbuffer.COLOR_DARK_GRAY,
+                fgcolor = dim,
             },
         }
         local qh = qbox:getSize().h
         add(HorizontalGroup:new{
             align = "top",
-            LineWidget:new{ dimen = Geom:new{ w = Screen:scaleBySize(3), h = qh }, background = Blitbuffer.COLOR_DARK_GRAY },
+            LineWidget:new{ dimen = Geom:new{ w = Screen:scaleBySize(3), h = qh }, background = dim },
             HorizontalSpan:new{ width = Size.padding.default },
             qbox,
         })
@@ -319,16 +334,16 @@ function ChatView:buildBubble(m)
     if m.kind == "deleted" then
         add(TextWidget:new{
             text = m.from_me and _("You deleted this message.") or _("This message was deleted."),
-            face = self.text_face, fgcolor = Blitbuffer.COLOR_DARK_GRAY, max_width = inner_max,
+            face = self.text_face, fgcolor = dim, max_width = inner_max,
         })
     else
         for i, md in ipairs(m.media or {}) do
             local thumb = self:thumbnail(m, i, inner_max)
             if thumb then
                 add(thumb)
-                table.insert(photos, thumb)
+                table.insert(colored, thumb)
             else
-                add(TextBoxWidget:new{ bgcolor = bg, text = self:mediaLine(md, m, i), face = self.small_face, width = inner_max, bold = true })
+                add(TextBoxWidget:new{ bgcolor = bg, fgcolor = fg, text = self:mediaLine(md, m, i), face = self.small_face, width = inner_max, bold = true })
             end
         end
         local text = m.text or ""
@@ -340,18 +355,18 @@ function ChatView:buildBubble(m)
                 truncated = true
             end
             -- short single lines: bubble shrinks to the text
-            local single = not text:find("\n") and TextWidget:new{ text = text, face = self.text_face }
+            local single = not text:find("\n") and TextWidget:new{ text = text, face = self.text_face, fgcolor = fg }
             if single and single:getSize().w <= inner_max then
                 add(single)
             else
                 if single then single:free() end
                 -- keep every bubble well inside one screen
                 local max_text_h = math.floor(self.height * 0.5) - (m.media and #m.media > 0 and math.floor(self.height * 0.25) or 0)
-                local tb = TextBoxWidget:new{ bgcolor = bg, text = text, face = self.text_face, width = inner_max }
+                local tb = TextBoxWidget:new{ bgcolor = bg, fgcolor = fg, text = text, face = self.text_face, width = inner_max }
                 if tb:getSize().h > max_text_h then
                     tb:free()
                     tb = TextBoxWidget:new{
-                        bgcolor = bg, text = text, face = self.text_face, width = inner_max,
+                        bgcolor = bg, fgcolor = fg, text = text, face = self.text_face, width = inner_max,
                         height = max_text_h, height_overflow_show_ellipsis = true,
                     }
                     truncated = true
@@ -360,7 +375,7 @@ function ChatView:buildBubble(m)
             end
             if truncated then
                 m._truncated = true
-                add(TextWidget:new{ text = _("[Read more]"), face = self.small_face, bold = true })
+                add(TextWidget:new{ text = _("[Read more]"), face = self.small_face, fgcolor = fg, bold = true })
             end
         end
     end
@@ -368,10 +383,10 @@ function ChatView:buildBubble(m)
         add(VerticalSpan:new{ width = Size.padding.small }, false)
         -- as wide as its text: a TextBoxWidget always takes its full width, and would stretch the bubble
         local text = emoji_count_line(m.reactions)
-        local line = TextWidget:new{ text = text, face = self.small_face, bold = true }
+        local line = TextWidget:new{ text = text, face = self.small_face, fgcolor = fg, bold = true }
         if line:getSize().w > inner_max then
             line:free()
-            line = TextBoxWidget:new{ bgcolor = bg, text = text, face = self.small_face, width = inner_max, bold = true }
+            line = TextBoxWidget:new{ bgcolor = bg, fgcolor = fg, text = text, face = self.small_face, width = inner_max, bold = true }
         end
         add(line)
     end
@@ -387,7 +402,7 @@ function ChatView:buildBubble(m)
     local foot_w = TextWidget:new{
         text = table.concat(foot, " · "),
         face = self.small_face,
-        fgcolor = m.status == "failed" and Blitbuffer.COLOR_BLACK or Blitbuffer.COLOR_DARK_GRAY,
+        fgcolor = m.status == "failed" and fg or dim,
         bold = m.status == "failed",
         max_width = inner_max,
     }
@@ -398,7 +413,7 @@ function ChatView:buildBubble(m)
     table.insert(vg, VerticalSpan:new{ width = Screen:scaleBySize(2) })
     table.insert(vg, RightContainer:new{ dimen = Geom:new{ w = content_w, h = foot_w:getSize().h }, foot_w })
     local bubble = FrameContainer:new{
-        bordersize = m.mentions_me and Size.border.thick or Size.border.thin,
+        bordersize = blue and 0 or m.mentions_me and Size.border.thick or Size.border.thin,
         radius = Screen:scaleBySize(10),
         padding = pad,
         padding_top = Size.padding.small + Size.padding.small,
@@ -406,6 +421,7 @@ function ChatView:buildBubble(m)
         background = bg,
         vg,
     }
+    if blue then colored = { bubble } end -- photos are inside it
     local bsize = bubble:getSize()
     local margin = Size.padding.large
     local row_w = self.width - 2 * margin
@@ -415,24 +431,25 @@ function ChatView:buildBubble(m)
     else
         holder = LeftContainer:new{ dimen = Geom:new{ w = row_w, h = bsize.h }, bubble }
     end
-    return HorizontalGroup:new{ HorizontalSpan:new{ width = margin }, holder }, photos
+    -- both margins: the page centers its rows
+    return HorizontalGroup:new{ HorizontalSpan:new{ width = margin }, holder, HorizontalSpan:new{ width = margin } }, colored
 end
 
 function ChatView:widgetFor(i)
     local m = self.msgs[i]
     local prev = self.msgs[i - 1]
-    local key = m.id .. "|" .. (prev and Format.sameDay(prev.ts, m.ts) and "s" or "d")
+    local key = m.id .. "|" .. (prev and Format.sameDay(prev.ts, m.ts) and "s" or "d") .. (Screen.night_mode and "n" or "")
     local c = self.wcache[key]
     if c then return c end
     local items = {}
     if not prev or not Format.sameDay(prev.ts, m.ts) then
         table.insert(items, self:buildDay(m.ts))
     end
-    local w, photos
+    local w, colored
     if m.kind == "system" or m.kind == "call" then
         w = self:buildSystem(m)
     else
-        w, photos = self:buildBubble(m)
+        w, colored = self:buildBubble(m)
     end
     local day_h = items[1] and items[1]:getSize().h or 0
     table.insert(items, w)
@@ -440,7 +457,7 @@ function ChatView:widgetFor(i)
     -- a little air between bubbles; more when the sender changes
     local gap = Size.padding.small
     if prev and prev.sender ~= m.sender then gap = Size.padding.default end
-    c = { widget = group, h = group:getSize().h + gap, gap = gap, day_h = day_h, msg = m, photos = photos or {} }
+    c = { widget = group, h = group:getSize().h + gap, gap = gap, day_h = day_h, msg = m, colored = colored or {} }
     self.wcache[key] = c
     return c
 end
@@ -479,6 +496,7 @@ function ChatView:subtitle()
 end
 
 function ChatView:build()
+    self.built_night_mode = Screen.night_mode
     self.title_bar = TitleBar:new{
         width = self.width,
         fullscreen = true,
@@ -497,7 +515,7 @@ function ChatView:build()
     self.body_dimen = Geom:new{ x = 0, y = th, w = self.width, h = body_h }
     local page = self:layoutPage(body_h)
     -- so that KOReader's own full refreshes (e.g. a diagonal swipe) use color too
-    self.dithered = #self.page_photos > 0 and needsColorRefresh() or nil
+    self.dithered = #self.page_colored > 0 and needsColorRefresh() or nil
     -- footer depends on whether there's more above/below: rebuild it now
     footer = self:buildFooter()
     self[1] = FrameContainer:new{
@@ -565,9 +583,9 @@ function ChatView:layoutPage(body_h)
     local y = self.body_dimen.y + body_h - used - Size.padding.default
     if #self.msgs == 0 then y = self.body_dimen.y + banner_h end
     self.hits = {}
-    self.page_photos = {}
+    self.page_colored = {}
     for _, c in ipairs(stack) do
-        for _, photo in ipairs(c.photos) do table.insert(self.page_photos, photo) end
+        for _, widget in ipairs(c.colored) do table.insert(self.page_colored, widget) end
         table.insert(self.hits, { y0 = y + c.day_h, y1 = y + c.h, msg = c.msg })
         y = y + c.h
         table.insert(vg, c.widget)
@@ -612,37 +630,38 @@ function ChatView:buildFooter()
 end
 
 --- Rebuilds and repaints. With bars_only, nothing between the title bar and the
--- footer has changed, so photos in color don't need to be refreshed (they'd blink).
+-- footer has changed, so what's in color doesn't need to be refreshed (it would blink).
 function ChatView:render(mode, bars_only)
     if self.closed then return end
     self:build()
-    self.keep_photos = bars_only and self.dithered
-    if self.keep_photos then
+    self.keep_colored = bars_only and self.dithered
+    if self.keep_colored then
         local body = self.body_dimen
         local body_end = body.y + body.h
         UIManager:setDirty(self, mode or "ui", Geom:new{ x = 0, y = 0, w = self.width, h = body.y })
         UIManager:setDirty(self, mode or "ui", Geom:new{ x = 0, y = body_end, w = self.width, h = self.height - body_end })
         -- only for the repaint that follows now; there's none while another screen covers us
-        UIManager:tickAfterNext(function() self.keep_photos = nil end)
+        UIManager:tickAfterNext(function() self.keep_colored = nil end)
     else
         UIManager:setDirty(self, mode or "ui")
     end
 end
 
 function ChatView:paintTo(bb, x, y)
+    if Screen.night_mode ~= self.built_night_mode then self:build() end
     InputContainer.paintTo(self, bb, x, y)
     -- "ui" refreshes are black and white on Kaleido screens, whoever asked for them
-    -- (us, or a dialog closing on top of us): refresh the photos in color.
-    if self.dithered and not self.keep_photos then
-        for _, photo in ipairs(self.page_photos) do
+    -- (us, or a dialog closing on top of us): refresh photos and blue bubbles in color.
+    if self.dithered and not self.keep_colored then
+        for _, widget in ipairs(self.page_colored) do
             UIManager:setDirty(nil, function()
                 -- Not plain "partial": every few refreshes KOReader turns those into
                 -- "flashui", which is black and white for small areas.
-                return "[partial]", photo.dimen, true
+                return "[partial]", widget.dimen, true
             end)
         end
     end
-    self.keep_photos = nil
+    self.keep_colored = nil
 end
 
 function ChatView:atBottom()
@@ -956,6 +975,7 @@ function ChatView:compose(edit_msg)
     end
     local buttons = { {
         { text = _("Cancel"), id = "close", callback = function()
+            self:sendTyping(false)
             if not edit_msg then self.draft = dialog:getInputText() end
             self.reply_to = nil
             finish()
@@ -973,6 +993,7 @@ function ChatView:compose(edit_msg)
             end
             self.draft = nil
             self.reply_to = nil
+            self._typing_sent = nil -- the message itself ends it for the others
             self:send(text, reply)
         end },
     } }
@@ -984,6 +1005,11 @@ function ChatView:compose(edit_msg)
         allow_newline = true,
         text_height = Screen:scaleBySize(140),
         buttons = buttons,
+        edited_callback = function(edited)
+            if edited and dialog and not edit_msg and self.chat.kind ~= "self" then
+                self:sendTyping(dialog:getInputText() ~= "")
+            end
+        end,
     }
     UIManager:show(dialog)
     dialog:onShowKeyboard()
@@ -1072,6 +1098,34 @@ function ChatView:scheduleRender(bars_only)
     end)
 end
 
+--- Shows who is typing (nil: nobody). Signal repeats it every 10 s while they
+-- type, so it goes away 15 s after the last time we heard it.
+function ChatView:setTyping(name, who)
+    self._typing_off = self._typing_off or function() self:setTyping(nil) end
+    UIManager:unschedule(self._typing_off)
+    if name then UIManager:scheduleIn(15, self._typing_off) end
+    self.typing_who = who
+    if name ~= self.typing then
+        self.typing = name
+        self:scheduleRender(true)
+    end
+end
+
+--- Tells the others in the chat that I'm typing, or stopped.
+function ChatView:sendTyping(typing)
+    self._typing_stop = self._typing_stop or function() self:sendTyping(false) end
+    UIManager:unschedule(self._typing_stop)
+    if typing then
+        UIManager:scheduleIn(5, self._typing_stop) -- no key pressed for a while
+        if self._typing_sent and os.time() - self._typing_sent < 10 then return end
+        self._typing_sent = os.time()
+    else
+        if not self._typing_sent then return end
+        self._typing_sent = nil
+    end
+    Client.post("/typing", { chat = self.chat.id, typing = typing }, 2)
+end
+
 function ChatView:onSignalEvent(ev)
     if self.closed then return end
     local mine = ev.chat == self.chat.id
@@ -1088,7 +1142,7 @@ function ChatView:onSignalEvent(ev)
                 self._unread_dirty = true
                 self:markRead()
             end
-            self.typing = nil
+            if ev.msg.sender == self.typing_who then self:setTyping(nil) end
         end
         self:scheduleRender()
     elseif ev.type == "remove" and mine and ev.msg then
@@ -1102,10 +1156,9 @@ function ChatView:onSignalEvent(ev)
         if ev.reload then self:loadInitial() end
         self:scheduleRender(not ev.reload)
     elseif ev.type == "typing" and mine then
-        local name
         if ev.new then
             local c = Core.chat_cache[ev.text]
-            name = (c and c.name) or (self.chat.kind == "dm" and self.chat.name) or _("Someone")
+            local name = (c and c.name) or (self.chat.kind == "dm" and self.chat.name) or _("Someone")
             if self.chat.kind == "group" then
                 for i = #self.msgs, 1, -1 do
                     if self.msgs[i].sender == ev.text and self.msgs[i].sender_name then
@@ -1114,18 +1167,9 @@ function ChatView:onSignalEvent(ev)
                     end
                 end
             end
-        end
-        if name ~= self.typing then
-            self.typing = name
-            self:scheduleRender(true)
-            if name then
-                self._typing_off = self._typing_off or function()
-                    self.typing = nil
-                    self:scheduleRender(true)
-                end
-                UIManager:unschedule(self._typing_off)
-                UIManager:scheduleIn(15, self._typing_off)
-            end
+            self:setTyping(name, ev.text)
+        elseif ev.text == self.typing_who then -- not someone else in the group
+            self:setTyping(nil)
         end
     elseif ev.type == "error" and mine then
         UIManager:show(InfoMessage:new{ text = ev.text, timeout = 4 })
@@ -1151,6 +1195,7 @@ function ChatView:onClose()
     if self.closed then return true end
     self.closed = true
     if self._typing_off then UIManager:unschedule(self._typing_off) end
+    self:sendTyping(false)
     Core.drafts = Core.drafts or {}
     Core.drafts[self.chat.id] = (self.draft and self.draft ~= "") and self.draft or nil
     if Core.open_chat == self.chat.id then Core.open_chat = nil end

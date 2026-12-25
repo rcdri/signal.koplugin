@@ -45,7 +45,10 @@ The device name shown on the phone is "Kindle (KOReader)"; change it in
 - **Delivery ticks**: ◷ sending, ✓ sent, ✓✓ delivered, ✓✓ read, ⚠ not sent
   (tap to retry).
 - **Notifications** appear briefly while you read. Muted chats stay quiet.
-- **Color**: photos and stickers are in color on color devices, unless you turn
+- **Typing**: "… is typing" appears under the chat's name, and others see when
+  you type (unless typing indicators are off in Signal's privacy settings).
+- **Color**: on color devices, photos and stickers are in color and the messages
+  you send are blue, unless you turn
   off KOReader's own color rendering setting. The Kindle Colorsoft needs a
   KOReader nightly from 18 October 2026 or later (or a stable release after
   v2026.07.2); older versions can't use its color refresh modes.

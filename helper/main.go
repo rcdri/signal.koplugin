@@ -270,6 +270,10 @@ func (s *server) routes() http.Handler {
 	post("/read", func(ctx context.Context, b reqBody, _ bool) (any, error) {
 		return nil, a.MarkRead(b.str("chat"))
 	})
+	post("/typing", func(ctx context.Context, b reqBody, _ bool) (any, error) {
+		a.Typing(ctx, b.str("chat"), b.boolean("typing"))
+		return nil, nil
+	})
 	post("/chat-flag", func(ctx context.Context, b reqBody, _ bool) (any, error) {
 		return nil, a.SetChatFlags(ctx, b)
 	})
