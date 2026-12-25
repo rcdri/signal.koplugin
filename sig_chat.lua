@@ -75,8 +75,6 @@ local function bubbleColors(from_me)
     return SIGNAL_BLUE, Blitbuffer.COLOR_WHITE, Blitbuffer.COLOR_GRAY_E
 end
 
--- Signal's default reactions, as the helper names them.
-ChatView.REACTIONS = { ":heart:", ":thumbsup:", ":thumbsdown:", ":joy:", ":open_mouth:", ":cry:" }
 ChatView.QUICK_EMOJI = {
     ":smile:", ":joy:", ":heart:", ":thumbsup:", ":pray:", ":wink:", ":blush:", ":cry:",
     ":thinking:", ":tada:", ":fire:", ":ok_hand:", ":clap:", ":sob:", ":sweat_smile:", ":kiss:",
@@ -815,7 +813,7 @@ function ChatView:details(m)
     if m.expires_in and m.expires_in > 0 then
         table.insert(lines, T(_("Disappears: %1 after reading"), Format.expiry(m.expires_in)))
     end
-    for _, r in ipairs(m.reactions or {}) do
+    for i, r in ipairs(m.reactions or {}) do -- luacheck: ignore i (_ is gettext in here)
         table.insert(lines, T(_("%1 reacted %2"), r.name or "?", r.emoji))
     end
     for _, md in ipairs(m.media or {}) do
@@ -839,12 +837,11 @@ function ChatView:reactDialog(m)
         local res, err = Client.post("/react", { chat = m.chat, id = m.id, emoji = e }, 5)
         if not res then UIManager:show(InfoMessage:new{ text = err }) end
     end
-    local row1, row2 = {}, {}
-    for i, e in ipairs(ChatView.REACTIONS) do
-        local btn = { text = e == mine and ("[" .. e .. "]") or e, callback = function() react(e) end }
-        table.insert(i <= 3 and row1 or row2, btn)
+    local buttons = {}
+    for i, e in ipairs(Core:reactions()) do
+        if i % 3 == 1 then table.insert(buttons, {}) end
+        table.insert(buttons[#buttons], { text = e == mine and ("[" .. e .. "]") or e, callback = function() react(e) end })
     end
-    local buttons = { row1, row2 }
     table.insert(buttons, { { text = _("Other emoji…"), callback = function()
         UIManager:close(dialog)
         local input
@@ -867,6 +864,9 @@ function ChatView:reactDialog(m)
         }
         UIManager:show(input)
         input:onShowKeyboard()
+    end }, { text = _("Edit this list…"), callback = function()
+        UIManager:close(dialog)
+        self.plugin:reactionsDialog(function() self:reactDialog(m) end)
     end } })
     if mine then
         table.insert(buttons, { { text = _("Remove my reaction"), callback = function() react(mine) end } })

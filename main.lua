@@ -36,6 +36,14 @@ function Signal:init()
     Core.plugin = self
     self:onDispatcherRegisterActions()
     self.ui.menu:registerToMainMenu(self)
+    if Core:get("updated_to") then
+        if Core:get("updated_to") == Core:version() then
+            UIManager:scheduleIn(2, function()
+                UIManager:show(InfoMessage:new{ text = T(_("Signal was updated to version %1."), Core:version()), timeout = 4 })
+            end)
+        end
+        Core:set("updated_to", nil)
+    end
     if not Core.autostarted then
         Core.autostarted = true
         if Core:get("linked_once", false) and Core:wantsBackground() then
@@ -160,6 +168,66 @@ function Signal:afterClose()
     end
 end
 
+-- Quick reactions --------------------------------------------------------------------
+
+--- Lets the user choose the reactions offered first; on_done runs after saving.
+function Signal:reactionsDialog(on_done)
+    local dialog
+    local function save(list)
+        Core:set("reactions", list)
+        UIManager:close(dialog)
+        if on_done then
+            on_done()
+        else
+            UIManager:show(InfoMessage:new{ text = _("Quick reactions saved."), timeout = 2 })
+        end
+    end
+    local function check()
+        -- the helper knows the names
+        Core:ensureHelper(function(ok, err)
+            local res
+            if ok then res, err = Client.post("/emoji", { text = dialog:getInputText() }, 5) end
+            if Core:isLinked() and Core:wantsBackground() then
+                Core:startPolling()
+            elseif not Core.chat_list and not Core.link_screen then
+                Core:stopHelper()
+            end
+            local problem
+            if not res then
+                problem = err or _("The Signal helper is not running.")
+            elseif #res.unknown > 0 then
+                local lines = {}
+                for i, u in ipairs(res.unknown) do -- luacheck: ignore i (_ is gettext in here)
+                    table.insert(lines, T(_("There's no emoji called %1."), u.name))
+                    if #u.similar > 0 then table.insert(lines, T(_("Similar: %1"), table.concat(u.similar, "  "))) end
+                end
+                problem = table.concat(lines, "\n")
+            elseif #res.names == 0 then
+                problem = _("Type at least one emoji name.")
+            elseif #res.names > Core.MAX_REACTIONS then
+                problem = T(_("Choose up to %1 reactions."), Core.MAX_REACTIONS)
+            end
+            if problem then
+                UIManager:show(InfoMessage:new{ text = problem })
+            else
+                save(res.names)
+            end
+        end)
+    end
+    dialog = InputDialog:new{
+        title = _("Quick reactions"),
+        description = _("Emoji names in the order you want them, separated by spaces. The colons are optional."),
+        input = table.concat(Core:reactions(), " "),
+        buttons = { {
+            { text = _("Cancel"), id = "close", callback = function() UIManager:close(dialog) end },
+            { text = _("Reset"), callback = function() save(nil) end },
+            { text = _("Save"), is_enter_default = true, callback = check },
+        } },
+    }
+    UIManager:show(dialog)
+    dialog:onShowKeyboard()
+end
+
 -- Files ----------------------------------------------------------------------------
 
 function Signal:downloadDir()
@@ -263,7 +331,16 @@ function Signal:menuItems()
                     end,
                 })
             end,
+        },
+        {
+            text = _("Quick reactions"),
+            keep_menu_open = true,
+            callback = function() self:reactionsDialog() end,
             separator = true,
+        },
+        {
+            text_func = function() return T(_("Check for updates (installed: %1)"), Core:version()) end,
+            callback = function() require("sig_update").check(self) end,
         },
         {
             text = _("Advanced"),
@@ -340,8 +417,8 @@ function Signal:advancedItems()
                 local st = Core.status
                 local me = st.me and (st.me.number or st.me.aci) or _("not linked")
                 UIManager:show(InfoMessage:new{
-                    text = T(_("Signal for KOReader\nHelper %1 — %2\nAccount: %3\nState: %4\n\nUses mautrix-signal's signalmeow and Signal's libsignal (AGPL-3.0)."),
-                        st.version or "?", Client.base, me, st.state or "?"),
+                    text = T(_("Signal for KOReader %5\nHelper %1 — %2\nAccount: %3\nState: %4\n\nUses mautrix-signal's signalmeow and Signal's libsignal (AGPL-3.0)."),
+                        st.version or "?", Client.base, me, st.state or "?", Core:version()),
                 })
             end,
         },
@@ -443,6 +520,8 @@ function Signal:showSettingsDialog(list)
             { { text = mark("background", true) .. _("Stay connected while reading"), align = "left", callback = toggle("background", true) } },
             { { text = mark("notifications", true) .. _("Notifications"), align = "left", callback = toggle("notifications", true) } },
             { { text = mark("show_photos", true) .. _("Show photos in chats"), align = "left", callback = toggle("show_photos", true) } },
+            { { text = _("Quick reactions"), callback = function() UIManager:close(dialog) self:reactionsDialog() end } },
+            { { text = _("Check for updates"), callback = function() UIManager:close(dialog) require("sig_update").check(self) end } },
             { { text = _("Helper log"), callback = function() UIManager:close(dialog) self:showLog() end } },
             { { text = _("Unlink this Kindle"), enabled = Core:isLinked(), callback = function()
                 UIManager:close(dialog)

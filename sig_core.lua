@@ -30,6 +30,10 @@ local Core = {
 
 local DEFAULT_PORT = 18782
 
+-- Signal's default reactions, as the helper names them.
+Core.DEFAULT_REACTIONS = { ":heart:", ":thumbsup:", ":thumbsdown:", ":joy:", ":open_mouth:", ":cry:" }
+Core.MAX_REACTIONS = 12
+
 function Core:init(plugin_path)
     if self.initialized then return end
     self.initialized = true
@@ -53,6 +57,22 @@ function Core:init(plugin_path)
     -- a helper on another computer has been running: its old events aren't news
     if self:isRemote() then self.seq = nil end
     self:clearPhotos()
+    ffiutil.purgeDir(plugin_path .. "/.update") -- what an update leaves behind
+end
+
+--- The installed version of the plugin ("dev" when it isn't from a release).
+function Core:version()
+    if not self._version then
+        local ok, meta = pcall(dofile, self.plugin_path .. "/_meta.lua")
+        self._version = ok and meta.version or "dev"
+    end
+    return self._version
+end
+
+--- The reactions offered first.
+function Core:reactions()
+    local list = self:get("reactions")
+    return type(list) == "table" and #list > 0 and list or self.DEFAULT_REACTIONS
 end
 
 --- Deletes the plugin's copies of photos. They only live while a chat is open, so

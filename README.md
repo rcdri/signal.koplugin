@@ -17,6 +17,9 @@ under *Linked devices*.
 4. Open **Tools (wrench) → Signal → Open Signal**. You can also put it on a
    gesture: *Gesture manager → General → Open Signal*.
 
+To update later, use **Tools → Signal → Check for updates** (in versions after
+v0.2).
+
 ## Link
 
 1. On your phone open Signal → tap your profile picture → **Linked devices** →
@@ -65,6 +68,8 @@ The device name shown on the phone is "Kindle (KOReader)"; change it in
 | Notifications / message text | Pop‑ups, and whether they show the message text. |
 | Show photos in chats | Downloads photos (up to 8 MB) and shows them inline, in color on color screens. |
 | Text size | Message text size. |
+| Quick reactions | The reactions offered first when you react to a message (up to 12, by emoji name). |
+| Check for updates | Installs the latest release from GitHub and restarts KOReader. Your link and messages are kept. |
 | Advanced | Helper log, restart, reconnect, device name, helper on another computer. |
 | Unlink this Kindle | Removes the Kindle from your account and deletes its data. |
 

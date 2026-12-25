@@ -32,6 +32,12 @@ var demoNames = map[uuid.UUID]string{
 	demoMe: "You", demoAna: "Ana Sousa", demoBruno: "Bruno Lima", demoCarla: "Carla Mendes", demoDiogo: "Diogo",
 }
 
+func init() {
+	if api := os.Getenv("SIG_DEMO_UPDATE_API"); api != "" {
+		updateAPI, updateAllowHTTP = api, true
+	}
+}
+
 func startDemo(a *App) bool {
 	a.demo = true
 	if os.Getenv("SIG_DEMO_LINKED") == "1" {

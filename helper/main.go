@@ -270,6 +270,10 @@ func (s *server) routes() http.Handler {
 	post("/read", func(ctx context.Context, b reqBody, _ bool) (any, error) {
 		return nil, a.MarkRead(b.str("chat"))
 	})
+	post("/emoji", func(ctx context.Context, b reqBody, _ bool) (any, error) {
+		names, unknown := checkEmoji(b.str("text"))
+		return map[string]any{"names": names, "unknown": unknown}, nil
+	})
 	post("/typing", func(ctx context.Context, b reqBody, _ bool) (any, error) {
 		a.Typing(ctx, b.str("chat"), b.boolean("typing"))
 		return nil, nil
@@ -349,10 +353,17 @@ func main() {
 	deviceName := flag.String("device-name", "Kindle (KOReader)", "name shown in Signal's linked devices")
 	demo := flag.Bool("demo", false, "fake account for UI testing (demo builds only)")
 	showVersion := flag.Bool("version", false, "print version")
+	update := flag.String("update", "", "check for a plugin release, or download it, and exit: check or download")
+	updateDir := flag.String("update-dir", "", "work folder for -update")
+	updateFrom := flag.String("update-from", "", "installed plugin version, for -update")
+	updateTo := flag.String("update-to", "", "version to get, for -update download")
 	flag.Parse()
 	if *showVersion {
 		fmt.Println("sig-helper", version)
 		return
+	}
+	if *update != "" {
+		os.Exit(runUpdater(*update, *updateDir, *updateFrom, *updateTo))
 	}
 	if *dataDir == "" {
 		fmt.Fprintln(os.Stderr, "-data is required")
