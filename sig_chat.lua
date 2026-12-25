@@ -366,7 +366,14 @@ function ChatView:buildBubble(m)
     end
     if m.reactions and #m.reactions > 0 then
         add(VerticalSpan:new{ width = Size.padding.small }, false)
-        add(TextBoxWidget:new{ bgcolor = bg, text = emoji_count_line(m.reactions), face = self.small_face, width = inner_max, bold = true }, false)
+        -- as wide as its text: a TextBoxWidget always takes its full width, and would stretch the bubble
+        local text = emoji_count_line(m.reactions)
+        local line = TextWidget:new{ text = text, face = self.small_face, bold = true }
+        if line:getSize().w > inner_max then
+            line:free()
+            line = TextBoxWidget:new{ bgcolor = bg, text = text, face = self.small_face, width = inner_max, bold = true }
+        end
+        add(line)
     end
     -- footer: time, edited, timer, ticks
     local foot = { Format.clock(m.ts) }
